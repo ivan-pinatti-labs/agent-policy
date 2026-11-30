@@ -8,7 +8,7 @@
 # checkmake reads only the first physical line of a .PHONY declaration and
 # silently drops backslash continuations, so every .PHONY here is written on
 # one line (checkmake#280).
-.PHONY: all help workbench-help image build test coverage harvest asks backup backups restore install uninstall diff clean
+.PHONY: all help workbench-help cross-review image build test coverage harvest asks backup backups restore install uninstall diff clean
 
 # Bare `make` shows the target list rather than doing something surprising.
 all: help
@@ -78,6 +78,8 @@ help:
 		'  backups     List the backups, newest first.' \
 		'  restore     Put a backup back: make restore BACKUP=<folder> (sudo).' \
 		'  clean       Remove dist/.' \
+		'  cross-review  Blind review of this branch by the other vendor'"'"'s agent' \
+		'              (REVIEWER=codex|claude; AGENTS.md, "Review before a pull request").' \
 		''
 	@$(MAKE) --no-print-directory workbench-help
 
@@ -171,3 +173,11 @@ diff: build
 
 clean:
 	rm -rf dist .coverage .coverage.* coverage.xml
+
+# The cross-review hook from pre-commit-checklists, which the manual stage
+# alone runs. It runs where the reviewer CLIs and their logins are, or in L2
+# through the airlock's review broker (`l2 --review -- make cross-review`).
+# --all-files keeps pre-commit from setting unstaged changes aside, so the
+# hook can refuse a dirty tree.
+cross-review:
+	pre-commit run cross-review --hook-stage manual --all-files
