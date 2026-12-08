@@ -150,6 +150,9 @@ def evaluate(
     # The guard reads every path against the hook's cwd; a line that changes
     # directory leaves it unable to say where a relative path points.
     ctx["moved"] = any(seg.name in DIR_CHANGERS for seg in segs)
+    if ctx["moved"]:
+        # A relative name could then be another session's transcript.
+        ctx["transcript"] = None
     worst = None
     for seg in segs:
         for finding in _check(seg, ctx):
@@ -357,6 +360,27 @@ def _without_git_dirs(words):
 # Commands whose path arguments are read. Copy, move, sync and archive tools
 # are here too: their source is read, so a credential path anywhere among
 # their arguments is caught, not only the destination _writer checks.
+# The readers that print or search a file and leave it in place, the only
+# ones the current session's transcript is exempt for (#191).
+TRANSCRIPT_READERS = {
+    "cat",
+    "bat",
+    "head",
+    "tail",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "sed",
+    "awk",
+    "wc",
+    "jq",
+    "cut",
+    "tac",
+    "nl",
+    "less",
+}
+
 READERS = {
     "cp",
     "mv",
@@ -882,9 +906,10 @@ def _reader(seg, ctx):
             )
             continue
         path = containers.expand(token, ctx["cwd"], ctx["home"])
-        cred = containers.credential_target(
-            path, ctx["home"], reading=True, transcript=ctx.get("transcript")
-        )
+        # Only a command that leaves the file as it is may read the
+        # transcript: gzip, mv or split read it too, and remove or replace it.
+        own = ctx.get("transcript") if seg.name in TRANSCRIPT_READERS else None
+        cred = containers.credential_target(path, ctx["home"], reading=True, transcript=own)
         if cred:
             yield Finding("critical", f"{seg.name} reads {cred}, which holds credentials")
 
@@ -917,9 +942,10 @@ def _writer(seg, ctx):
             )
             continue
         path = containers.expand(token, ctx["cwd"], ctx["home"])
-        # A link is never a memory note: what it points at would be loaded
-        # as one, and its target is not read against the link's own folder.
-        finding = _write_finding(path, ctx, note=name != "ln")
+        # Only a command that writes content is a memory note's writer: cp,
+        # mv, rsync, install and ln can place a link, and what it points at
+        # would be loaded as the note.
+        finding = _write_finding(path, ctx, note=name in NOTE_WRITERS)
         if finding:
             yield finding
     if name == "mv":
@@ -932,6 +958,9 @@ def _writer(seg, ctx):
             cred = containers.credential_target(path, ctx["home"])
             if cred:
                 yield Finding("critical", f"mv moves {cred} away, which holds credentials")
+
+
+NOTE_WRITERS = {"tee", "sed", "dd", "truncate", "yq", "jq"}
 
 
 def _write_finding(path, ctx, note=True):
@@ -998,33 +1027,49 @@ def _short_cluster(arg):
     return arg.startswith("-") and not arg.startswith("--") and len(arg) > 1
 
 
-def _git_dir(words, ctx):
+# The global options before a git subcommand that leave where and how it
+# matches paths alone; any other (`--git-dir`, `--work-tree`,
+# `--icase-pathspecs`, `--glob-pathspecs`...) makes a named file unknowable.
+GIT_PATH_NEUTRAL = ("--no-pager", "-P", "--no-optional-locks", "--no-replace-objects")
+# The environment that moves git's tree or changes how it reads a pathspec.
+GIT_PATH_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")
+
+
+def _git_dir(seg, ctx):
     """The folder a git command resolves its paths in: the cwd, moved by
     each `-C <dir>`. None when the guard cannot know it: the line changes
-    directory (`cd`), a `-C` value is unresolved, or `--git-dir` or
-    `--work-tree` points git at another tree."""
-    if ctx.get("moved"):
+    directory (`cd`), a `-C` value is unresolved, a `-c` sets core.* or
+    another global option or variable points git at another tree or changes
+    how it matches a pathspec."""
+    words = seg.words
+    if ctx.get("moved") or any(
+        key in GIT_PATH_ENV or key.endswith("_PATHSPECS") for key in seg.env
+    ):
         return None
     cwd, i = ctx["cwd"], 1
     while i < len(words) and words[i].startswith("-"):
         word = words[i]
-        if word.startswith(("--git-dir", "--work-tree")):
-            return None
-        if word in GIT_GLOBAL_WITH_VALUE:
-            if word == "-C" and i + 1 < len(words):
-                if _unresolved(words[i + 1]):
+        if word in ("-C", "-c") and i + 1 < len(words):
+            value = words[i + 1]
+            if word == "-c" and value.lower().startswith("core."):
+                return None
+            if word == "-C":
+                if _unresolved(value):
                     return None
-                cwd = containers.expand(words[i + 1], cwd, ctx["home"])
+                cwd = containers.expand(value, cwd, ctx["home"])
             i += 2
-        else:
+        elif word in GIT_PATH_NEUTRAL:
             i += 1
+        else:
+            return None
     return cwd
 
 
 # Characters that let one word stand for more than the file it names: a
 # glob, a brace expansion the shell runs first, a pathspec magic prefix
-# (`:(glob)`, `:/`) and the home shorthand.
-PATHSPEC_WIDE = "*?[{}~"
+# (`:(glob)`, `:/`), the home shorthand, and an expansion the shell could
+# make empty (`docs$1`).
+PATHSPEC_WIDE = "*?[{}~$`"
 
 
 def _named_files(paths, workdir, ctx):
@@ -1037,11 +1082,11 @@ def _named_files(paths, workdir, ctx):
         return None
     files = []
     for path in paths:
-        if (
-            path.startswith((":", "-", "$"))
-            or any(c in path for c in PATHSPEC_WIDE)
-            or _unresolved(path)
-        ):
+        if path.startswith((":", "-")) or any(c in path for c in PATHSPEC_WIDE):
+            return None
+        # git replaces a link itself, not the file it points at, so a link
+        # is judged as what it is, never as its target.
+        if os.path.islink(os.path.join(workdir, path)):
             return None
         full = containers.expand(path, workdir, ctx["home"])
         if not os.path.isfile(full):
@@ -1051,8 +1096,9 @@ def _named_files(paths, workdir, ctx):
 
 
 def _long_prefix(arg, names):
-    """Whether `arg` is one of `names` or an abbreviation git accepts for it."""
-    return arg.startswith("--") and len(arg) > 3 and any(n.startswith(arg) for n in names)
+    """Whether `arg` is one of `names` or an abbreviation git accepts for it
+    (`--f` for `--force`)."""
+    return arg.startswith("--") and len(arg) > 2 and any(n.startswith(arg) for n in names)
 
 
 # The words that made every git checkout ask before #189, and the long
@@ -1172,7 +1218,7 @@ def _git(seg, ctx):
         yield Finding("high", "git clean deletes untracked files")
     elif sub in ("checkout", "restore"):
         pick = _checkout_files if sub == "checkout" else _restore_files
-        files = pick(args, _git_dir(seg.words, ctx), ctx)
+        files = pick(args, _git_dir(seg, ctx), ctx)
         if files is None:
             yield Finding(
                 "high",

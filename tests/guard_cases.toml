@@ -191,8 +191,37 @@ expect = "ask"
 command = "cd sub && git checkout -- inner"
 expect = "ask"
 [[case]]
+command = "git checkout --f main"
+expect = "ask"
+[[case]]
+command = "git checkout -- docs$1"
+expect = "ask"
+[[case]]
+command = "GIT_WORK_TREE=/r git checkout -- README.md"
+expect = "ask"
+[[case]]
+command = "GIT_ICASE_PATHSPECS=1 git restore README.md"
+expect = "ask"
+[[case]]
+command = "git --icase-pathspecs checkout -- README.md"
+expect = "ask"
+[[case]]
+command = "git -c core.worktree=/r checkout -- README.md"
+expect = "ask"
+[[case]]
 command = "git checkout main"
 expect = "none"
+[[case]]
+command = "cd /tmp && cat /home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "gzip /home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "cp -P notes.md ~/.claude/projects/-work-project/memory/MEMORY.md"
+expect = "deny"
 [[case]]
 command = "git checkout --quiet --detach main"
 expect = "none"

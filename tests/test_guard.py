@@ -194,6 +194,13 @@ class NamedFiles(unittest.TestCase):
                 self.assertEqual("none", self.decide("git restore -s HEAD~1 -- a.txt", mode))
                 self.assertEqual("none", self.decide("git restore --source=main -W a.txt", mode))
                 self.assertEqual("none", self.decide("git --no-pager restore a.txt", mode))
+                self.assertEqual(
+                    "none", self.decide("git -P -c color.ui=never restore a.txt", mode)
+                )
+
+    def test_a_link_asks(self):
+        (self.project / "link.txt").symlink_to(self.project / "a.txt")
+        self.assertEqual("ask", self.decide("git checkout -- link.txt"))
 
     def test_a_folder_or_a_missing_path_asks(self):
         self.assertEqual("ask", self.decide("git checkout -- docs"))
