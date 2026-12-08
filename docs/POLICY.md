@@ -266,7 +266,9 @@ A new tool gets its own file.
   it stay critical, since a transcript can hold a secret a command printed.
 - **Discarding a named file (guard only):** `git checkout -- <file>`,
   `git checkout --ours|--theirs <file>` and `git restore [--source <ref>]
-  <file>` pass when every path is an existing regular file, because they
+  <file>` pass when every path is an existing regular file that git tracks
+  as exactly that file (`git ls-files`, or `git ls-tree` for `--source`; a
+  tracked folder replaced by a file does not count), because they
   overwrite the working copy and nothing else, as a redirect onto the file
   (`git show <ref>:<file> > <file>`) would. Each file is then judged as that
   redirect is: a credential, a startup file or a protected deployment is
@@ -276,7 +278,7 @@ A new tool gets its own file.
   component, a pathspec magic word, a variable set on the line by a means
   the guard does not track (`set -a`, `printf -v`, `read`), a
   checkout from a ref (it overwrites the staged copy too; use `git restore
-  --source`), `-f` in any spelling, an option the guard does not know, a
+  --source`), `-f` and `-p` in any spelling, an option the guard does not know, a
   link (git replaces the link, not its target), and a line that changes
   directory or could point git at another tree or another way of matching
   paths (a wrapper, `--git-dir`, `--work-tree`, any `-c`, `GIT_WORK_TREE`,

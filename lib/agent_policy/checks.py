@@ -169,6 +169,9 @@ def evaluate(
         for seg in segs
         for word in (list(seg.env) + (seg.words[1:] if seg.name in LINE_EXPORTERS else []))
     }
+    # A line that sets HOME moves `~` for the shell but not for this guard,
+    # which reads it with the hook's HOME, so it is no better than a cd.
+    ctx["moved"] = ctx["moved"] or "HOME" in ctx["line_env"]
     if ctx["moved"]:
         # A relative name could then be another session's transcript.
         ctx["transcript"] = None
@@ -570,7 +573,11 @@ def _redirects(seg, ctx):
         path = containers.expand(target, ctx["cwd"], ctx["home"])
         if op in INPUT_REDIRECTS:
             cred = containers.credential_target(
-                path, ctx["home"], reading=True, transcript=ctx.get("transcript")
+                path,
+                ctx["home"],
+                reading=True,
+                # `<` feeds any command, so only a transcript reader's counts.
+                transcript=ctx.get("transcript") if seg.name in TRANSCRIPT_READERS else None,
             )
             if cred:
                 yield Finding(
@@ -578,7 +585,8 @@ def _redirects(seg, ctx):
                 )
                 continue
         if op in OUTPUT_REDIRECTS:
-            finding = _write_finding(path, ctx)
+            # A `>` or `>>` writes content, so it may write a memory note.
+            finding = _write_finding(path, ctx, note=True)
             if finding:
                 yield finding
 
@@ -981,7 +989,7 @@ def _writer(seg, ctx):
 NOTE_WRITERS = {"tee", "dd", "truncate", "yq", "jq"}
 
 
-def _write_finding(path, ctx, note=True):
+def _write_finding(path, ctx, note=False):
     # After a `cd`, a relative name read against the hook's cwd may be a
     # memory note there and a file anywhere else in fact.
     note = note and not ctx.get("moved")
@@ -1119,13 +1127,16 @@ def _git_dir(seg, ctx):
 PATHSPEC_WIDE = "*?[{}~$`"
 
 
-def _named_files(paths, workdir, ctx):
-    """The files `paths` name, when every one is an existing regular file, so
-    a checkout or restore of them discards no more than a redirect onto each
+def _named_files(paths, workdir, ctx, source=None):
+    """The files `paths` name, when every one is an existing regular file
+    that git tracks as exactly that file (in the index, or in `source`), so a
+    checkout or restore of them discards no more than a redirect onto each
     would (#189); otherwise None. A path git could match as a folder (one
     deleted from the working tree included), a glob, or a path the guard
     cannot resolve is None."""
     if workdir is None or not paths:
+        return None
+    if source is not None and (source.startswith("-") or not source):
         return None
     files = []
     for path in paths:
@@ -1142,7 +1153,7 @@ def _named_files(paths, workdir, ctx):
         if os.path.islink(os.path.join(workdir, path)):
             return None
         full = containers.expand(path, workdir, ctx["home"])
-        if not os.path.isfile(full):
+        if not os.path.isfile(full) or not containers.git_tracks_only(workdir, path, source):
             return None
         files.append(full)
     return files
@@ -1160,7 +1171,7 @@ def _long_prefix(arg, names):
 # in a named file form below.
 # -2 and -3 are git's short spellings of --ours and --theirs.
 CHECKOUT_DISCARDS = ("--", ".", "-f", "-2", "-3")
-CHECKOUT_DISCARD_LONG = ("--force", "--ours", "--theirs", "--pathspec-from-file")
+CHECKOUT_DISCARD_LONG = ("--force", "--ours", "--theirs", "--pathspec-from-file", "--patch")
 CHECKOUT_FILE_OPTIONS = ("--ours", "--theirs", "-2", "-3", "-q", "--quiet")
 
 
@@ -1179,7 +1190,8 @@ def _checkout_files(args, workdir, ctx):
     if not any(
         a in CHECKOUT_DISCARDS
         or _long_prefix(a, CHECKOUT_DISCARD_LONG)
-        or (_short_cluster(a) and "f" in a)
+        # -f, -p (--patch) and -2/-3 (--ours/--theirs), alone or in a cluster.
+        or (_short_cluster(a) and any(c in a for c in "fp23"))
         for a in args
     ):
         return []
@@ -1210,25 +1222,28 @@ def _restore_files(args, workdir, ctx):
     differently from this guard can pass."""
     if _expands(args):
         return None
-    options, paths, i = [], [], 0
+    options, paths, source, i = [], [], None, 0
     while i < len(args):
         arg = args[i]
         if arg == "--":
             paths.extend(args[i + 1 :])
             break
         if arg in ("-s", "--source"):
+            source = args[i + 1] if i + 1 < len(args) else ""
             i += 2
             continue
-        if arg.startswith("-") and not arg.startswith("--source="):
+        if arg.startswith("--source="):
+            source = arg.split("=", 1)[1]
+        elif arg.startswith("-"):
             options.append(arg)
-        elif not arg.startswith("-"):
+        else:
             paths.append(arg)
         i += 1
     if "-S" in options or "--staged" in options:
         return [] if all(a in RESTORE_STAGED_OPTIONS for a in options) else None
     if any(a not in RESTORE_FILE_OPTIONS for a in options):
         return None
-    return _named_files(paths, workdir, ctx)
+    return _named_files(paths, workdir, ctx, source)
 
 
 def _dangerous_git_config(key):

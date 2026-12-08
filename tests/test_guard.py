@@ -167,6 +167,20 @@ class NamedFiles(unittest.TestCase):
         (self.home / ".bashrc").write_text("")
         (self.home / "live").mkdir()
         (self.home / "live" / "config.yaml").write_text("")
+        (self.project / "docs" / "readme.md").write_text("")
+        (self.project / "kept").mkdir()
+        (self.project / "kept" / "x.txt").write_text("")
+        (self.project / "untracked.txt").write_text("")
+        # One repository holding both, as git restores what it tracks.
+        git = ["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "home", "project"], check=True)
+        subprocess.run([*git, "reset", "-q", "--", "project/untracked.txt"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "x"], check=True)
+        # A tracked folder replaced by a file in the working tree.
+        (self.project / "kept" / "x.txt").unlink()
+        (self.project / "kept").rmdir()
+        (self.project / "kept").write_text("")
         self.env = {
             "HOME": str(self.home),
             "AGENT_POLICY_PROTECTED": str(self.home / "live"),
@@ -226,8 +240,8 @@ class NamedFiles(unittest.TestCase):
                 self.assertEqual("none", self.decide("git checkout --theirs a.txt", mode))
                 self.assertEqual("none", self.decide("git checkout -q --ours -- a.txt", mode))
                 self.assertEqual("none", self.decide("git restore a.txt", mode))
-                self.assertEqual("none", self.decide("git restore -s HEAD~1 -- a.txt", mode))
-                self.assertEqual("none", self.decide("git restore --source=main -W a.txt", mode))
+                self.assertEqual("none", self.decide("git restore -s HEAD -- a.txt", mode))
+                self.assertEqual("none", self.decide("git restore --source=HEAD -W a.txt", mode))
                 self.assertEqual("none", self.decide("git --no-pager restore a.txt", mode))
                 self.assertEqual("none", self.decide("git -P restore a.txt", mode))
 
@@ -275,6 +289,33 @@ class NamedFiles(unittest.TestCase):
         self.assertEqual("deny", self.decide(f"git -C {self.home} restore .bashrc"))
         self.assertEqual("deny", self.decide(f"git -C {self.home}/.ssh restore id_ed25519"))
         self.assertEqual("deny", self.decide(f"git -C {self.home}/live restore config.yaml"))
+
+    def test_only_what_git_tracks_as_that_one_file(self):
+        # A tracked folder replaced by a file: git would recreate the folder.
+        self.assertEqual("ask", self.decide("git restore kept"))
+        self.assertEqual("ask", self.decide("git checkout -- kept"))
+        self.assertEqual("ask", self.decide("git restore --source HEAD kept"))
+        # A file git does not track at all.
+        self.assertEqual("ask", self.decide("git restore untracked.txt"))
+        # A source tree is read for the file, and a source that is no ref asks.
+        self.assertEqual("none", self.decide("git restore --source HEAD a.txt"))
+        self.assertEqual("ask", self.decide("git restore --source no-such-ref a.txt"))
+        self.assertEqual("ask", self.decide("git restore --source=-x a.txt"))
+        self.assertEqual("ask", self.decide("git restore a.txt --source"))
+
+    def test_patch_and_short_ours_forms_ask(self):
+        self.assertEqual("ask", self.decide("git checkout -p a.txt"))
+        self.assertEqual("ask", self.decide("git checkout --patch a.txt"))
+        self.assertEqual("ask", self.decide("git checkout -q2 a.txt"))
+        self.assertEqual("none", self.decide("git checkout main"))
+
+    def test_git_that_cannot_run_asks(self):
+        from unittest import mock
+
+        from agent_policy import containers
+
+        with mock.patch.object(containers.subprocess, "run", side_effect=OSError("no git")):
+            self.assertEqual("ask", self.decide("git restore a.txt"))
 
 
 class HookProtocol(unittest.TestCase):

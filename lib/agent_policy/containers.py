@@ -301,6 +301,27 @@ def run_findings(args, cwd, home, protected=()):
     return found
 
 
+def git_tracks_only(workdir, path, source=None, timeout=5):
+    """Whether git matches `path` to exactly that one tracked file, in the
+    index or, with `source`, in that tree. A file in the working tree can
+    still be a folder in git (a tracked folder replaced by a file), and git
+    restores what it tracks. Any failure is no."""
+    listing = (
+        ["ls-files", "-z"] if source is None else ["ls-tree", "-r", "-z", "--name-only", source]
+    )
+    try:
+        proc = subprocess.run(
+            ["git", "-C", workdir, *listing, "--", path],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0 and set(proc.stdout.split("\0")) - {""} == {path}
+
+
 def inspect(engine, kind, target, timeout=5):
     """`<engine> <kind> inspect <target>` as a dict, or None if it does not exist."""
     try:

@@ -246,6 +246,23 @@ expect = "deny"
 command = "env -C /tmp cat /home/user/.claude/projects/-work-project/0123-abcd.jsonl"
 transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
 expect = "deny"
+# A line that sets HOME moves `~` for the shell, not for the guard.
+[[case]]
+command = "export HOME=/work/protected; echo x > ~/.claude/projects/p/memory/note.md"
+expect = "deny"
+[[case]]
+command = "export HOME=/work/other; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+# A `<` redirect exempts the transcript only for a transcript reader.
+[[case]]
+command = "rg --pre rm x < /home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+# A copy into the memory folder is never a note, from a container either.
+[[case]]
+command = "podman cp dev-app:/tmp/x ~/.claude/projects/p/memory/note.md"
+expect = "deny"
 # After a cd, a relative name is not known to be a memory note.
 [[case]]
 command = "cd /home/user/live && echo draft > settings.md"
