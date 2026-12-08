@@ -154,32 +154,66 @@ class NamedFiles(unittest.TestCase):
     def setUp(self):
         import tempfile
 
-        self.project = Path(tempfile.mkdtemp())
-        (self.project / "docs").mkdir()
+        self.root = Path(tempfile.mkdtemp())
+        self.home = self.root / "home"
+        self.project = self.root / "project"
+        (self.project / "docs").mkdir(parents=True)
         (self.project / "sub" / "inner").mkdir(parents=True)
+        (self.project / "sub" / "b.txt").write_text("")
         (self.project / "a.txt").write_text("")
+        (self.project / "c.txt").write_text("")
+        (self.home / ".ssh").mkdir(parents=True)
+        (self.home / ".ssh" / "id_ed25519").write_text("secret")
+        (self.home / ".bashrc").write_text("")
+        (self.home / "live").mkdir()
+        (self.home / "live" / "config.yaml").write_text("")
+        self.env = {
+            "HOME": str(self.home),
+            "AGENT_POLICY_PROTECTED": str(self.home / "live"),
+            "XDG_CONFIG_HOME": "/nonexistent",
+        }
 
     def tearDown(self):
         import shutil
 
-        shutil.rmtree(self.project)
+        shutil.rmtree(self.root)
 
-    def decide(self, command):
-        finding = evaluate(command, str(self.project), env=ENV, inspector=fake_inspect)
+    def decide(self, command, mode="hardened"):
+        finding = evaluate(
+            command, str(self.project), env=self.env, inspector=fake_inspect, mode=mode
+        )
         return finding.decision if finding else "none"
 
-    def test_a_file_passes(self):
-        self.assertEqual("none", self.decide("git checkout -- a.txt"))
-        self.assertEqual("none", self.decide("git restore a.txt"))
+    def test_existing_files_pass_in_every_mode(self):
+        for mode in ("hardened", "supervised", "unattended"):
+            with self.subTest(mode=mode):
+                self.assertEqual("none", self.decide("git checkout -- a.txt c.txt", mode))
+                self.assertEqual("none", self.decide("git checkout --theirs a.txt", mode))
+                self.assertEqual("none", self.decide("git checkout -q --ours -- a.txt", mode))
+                self.assertEqual("none", self.decide("git restore a.txt", mode))
+                self.assertEqual("none", self.decide("git restore -s HEAD~1 -- a.txt", mode))
+                self.assertEqual("none", self.decide("git restore --source=main -W a.txt", mode))
+                self.assertEqual("none", self.decide("git --no-pager restore a.txt", mode))
 
-    def test_a_folder_asks(self):
+    def test_a_folder_or_a_missing_path_asks(self):
         self.assertEqual("ask", self.decide("git checkout -- docs"))
         self.assertEqual("ask", self.decide("git restore --source main docs"))
         self.assertEqual("ask", self.decide("git checkout -- a.txt docs"))
+        # Deleted from the working tree: git could match it as a folder.
+        self.assertEqual("ask", self.decide("git checkout -- gone"))
 
-    def test_a_folder_under_git_dash_c_asks(self):
+    def test_a_checkout_from_a_ref_asks(self):
+        self.assertEqual("ask", self.decide("git checkout HEAD -- a.txt"))
+
+    def test_the_folder_git_dash_c_names(self):
         self.assertEqual("ask", self.decide("git -C sub checkout -- inner"))
-        self.assertEqual("none", self.decide("git -C sub checkout -- a.txt"))
+        self.assertEqual("none", self.decide("git -C sub checkout -- b.txt"))
+        self.assertEqual("ask", self.decide("git -C sub checkout -- a.txt"))
+
+    def test_a_named_file_is_judged_as_a_write(self):
+        self.assertEqual("deny", self.decide("git restore ../home/.bashrc"))
+        self.assertEqual("deny", self.decide(f"git -C {self.home}/.ssh restore id_ed25519"))
+        self.assertEqual("deny", self.decide(f"git -C {self.home}/live restore config.yaml"))
 
 
 class HookProtocol(unittest.TestCase):

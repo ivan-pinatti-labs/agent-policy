@@ -24,7 +24,7 @@ import re
 from dataclasses import dataclass
 
 from . import containers
-from .shell import ParseError, lines, segments
+from .shell import DIR_CHANGERS, ParseError, lines, segments
 
 # severity -> (decision, rank). Higher rank wins when several fire. Kept in
 # step with tools/render.py's SEVERITY map and docs/POLICY.md.
@@ -147,6 +147,9 @@ def evaluate(
         if not partial:
             return for_mode(unparsed, mode)
         segs = _by_line(command, ctx["cwd"])
+    # The guard reads every path against the hook's cwd; a line that changes
+    # directory leaves it unable to say where a relative path points.
+    ctx["moved"] = any(seg.name in DIR_CHANGERS for seg in segs)
     worst = None
     for seg in segs:
         for finding in _check(seg, ctx):
@@ -252,7 +255,7 @@ AWS_READS_THAT_WRITE = {
 QUIET_REDIRECTS = ("/dev/null", "/dev/stdout", "/dev/stderr")
 
 
-def approve(command, cwd, allowed, env=None, inspector=containers.inspect):
+def approve(command, cwd, allowed, env=None, inspector=containers.inspect, transcript=None):
     """True when the guard itself allows `command` (see the module docstring).
 
     `allowed` is the list of command prefixes, as word lists, that the static
@@ -273,7 +276,7 @@ def approve(command, cwd, allowed, env=None, inspector=containers.inspect):
     verdicts = [_approval(seg, prefixes, cwd, home) for seg in segs]
     if None in verdicts or "read" not in verdicts:
         return False
-    return evaluate(command, cwd, env, inspector) is None
+    return evaluate(command, cwd, env, inspector, transcript=transcript) is None
 
 
 def _approval(seg, prefixes, cwd, home):
@@ -914,13 +917,25 @@ def _writer(seg, ctx):
             )
             continue
         path = containers.expand(token, ctx["cwd"], ctx["home"])
-        finding = _write_finding(path, ctx)
+        # A link is never a memory note: what it points at would be loaded
+        # as one, and its target is not read against the link's own folder.
+        finding = _write_finding(path, ctx, note=name != "ln")
         if finding:
             yield finding
+    if name == "mv":
+        # mv removes what it moves, so a source the reader exempts (a tool
+        # output, a memory note, the session's transcript) is still a write.
+        for token in list(_paths(args))[:-1]:
+            if _unresolved(token):
+                continue
+            path = containers.expand(token, ctx["cwd"], ctx["home"])
+            cred = containers.credential_target(path, ctx["home"])
+            if cred:
+                yield Finding("critical", f"mv moves {cred} away, which holds credentials")
 
 
-def _write_finding(path, ctx):
-    cred = containers.credential_target(path, ctx["home"], writing=True)
+def _write_finding(path, ctx, note=True):
+    cred = containers.credential_target(path, ctx["home"], writing=note)
     if cred:
         return Finding("critical", f"overwrites {cred}, which holds credentials")
     runs = containers.exec_target(path, ctx["cwd"], ctx["home"])
@@ -984,91 +999,126 @@ def _short_cluster(arg):
 
 
 def _git_dir(words, ctx):
-    """The folder a git command acts in: the cwd, moved by each `-C <dir>`."""
+    """The folder a git command resolves its paths in: the cwd, moved by
+    each `-C <dir>`. None when the guard cannot know it: the line changes
+    directory (`cd`), a `-C` value is unresolved, or `--git-dir` or
+    `--work-tree` points git at another tree."""
+    if ctx.get("moved"):
+        return None
     cwd, i = ctx["cwd"], 1
     while i < len(words) and words[i].startswith("-"):
-        if words[i] in GIT_GLOBAL_WITH_VALUE:
-            if words[i] == "-C" and i + 1 < len(words):
-                cwd = os.path.join(cwd, words[i + 1])
+        word = words[i]
+        if word.startswith(("--git-dir", "--work-tree")):
+            return None
+        if word in GIT_GLOBAL_WITH_VALUE:
+            if word == "-C" and i + 1 < len(words):
+                if _unresolved(words[i + 1]):
+                    return None
+                cwd = containers.expand(words[i + 1], cwd, ctx["home"])
             i += 2
         else:
             i += 1
     return cwd
 
 
-# A pathspec that can stand for more than the file it names: a glob, a magic
-# prefix (`:(glob)`, `:/`), the whole tree, or a folder.
-PATHSPEC_WIDE = "*?["
+# Characters that let one word stand for more than the file it names: a
+# glob, a brace expansion the shell runs first, a pathspec magic prefix
+# (`:(glob)`, `:/`) and the home shorthand.
+PATHSPEC_WIDE = "*?[{}~"
 
 
-def _named_files(paths, cwd):
-    """Whether every path names one file, so a checkout or restore of them
-    discards no more than a redirect onto each would (#189)."""
-    if not paths:
-        return False
+def _named_files(paths, workdir, ctx):
+    """The files `paths` name, when every one is an existing regular file, so
+    a checkout or restore of them discards no more than a redirect onto each
+    would (#189); otherwise None. A path git could match as a folder (one
+    deleted from the working tree included), a glob, or a path the guard
+    cannot resolve is None."""
+    if workdir is None or not paths:
+        return None
+    files = []
     for path in paths:
         if (
-            path in (".", "..")
-            or path.endswith("/")
-            or path.startswith(":")
+            path.startswith((":", "-", "$"))
             or any(c in path for c in PATHSPEC_WIDE)
             or _unresolved(path)
-            or os.path.isdir(os.path.join(cwd, path))
         ):
-            return False
-    return True
+            return None
+        full = containers.expand(path, workdir, ctx["home"])
+        if not os.path.isfile(full):
+            return None
+        files.append(full)
+    return files
 
 
-# The words that made every git checkout ask before #189; a checkout with
-# none of them still passes as it did.
-CHECKOUT_DISCARDS = ("--", ".", "-f", "--force", "--ours", "--theirs")
+def _long_prefix(arg, names):
+    """Whether `arg` is one of `names` or an abbreviation git accepts for it."""
+    return arg.startswith("--") and len(arg) > 3 and any(n.startswith(arg) for n in names)
 
 
-def _checkout_named_files(args, cwd):
-    """Whether a git checkout touches only named files, or none at all.
-    `-f` stays refused: it throws away every local change on a branch switch."""
-    if not any(a in CHECKOUT_DISCARDS for a in args):
-        return True
-    if any(a in ("-f", "--force", ".") for a in args):
-        return False
-    if "--" in args:
-        paths = args[args.index("--") + 1 :]
-    else:
-        # `git checkout --ours <file>...` during a merge.
-        paths = [a for a in args if not a.startswith("-")]
-    return _named_files(paths, cwd)
+# The words that made every git checkout ask before #189, and the long
+# options git would also take abbreviated. A checkout with none of them
+# still passes as it did (a branch switch); one with any of them passes only
+# in a named file form below.
+CHECKOUT_DISCARDS = ("--", ".", "-f")
+CHECKOUT_DISCARD_LONG = ("--force", "--ours", "--theirs", "--pathspec-from-file")
+CHECKOUT_FILE_OPTIONS = ("--ours", "--theirs", "-q", "--quiet")
 
 
-RESTORE_WITH_VALUE = ("-s", "--source", "--conflict")
-
-
-def _restore_named_files(args, cwd):
-    """Whether a git restore leaves the working tree alone (`--staged` only)
-    or restores only named files in it."""
-    worktree = any(a in ("-W", "--worktree") for a in args) or any(
-        _short_cluster(a) and "W" in a for a in args
+def _checkout_files(args, workdir, ctx):
+    """For a git checkout: [] when it carries none of the words that discard
+    changes, the files when it checks out named files from the index
+    (`-- <file>`, `--ours|--theirs <file>`), else None. A checkout from a
+    ref is None: it overwrites the staged copy too, which a redirect does
+    not; `git restore --source <ref> <file>` restores only the file."""
+    if not any(
+        a in CHECKOUT_DISCARDS
+        or _long_prefix(a, CHECKOUT_DISCARD_LONG)
+        or (_short_cluster(a) and "f" in a)
+        for a in args
+    ):
+        return []
+    head, paths = (
+        (args[: args.index("--")], args[args.index("--") + 1 :])
+        if "--" in args
+        else (
+            [a for a in args if a.startswith("-")],
+            [a for a in args if not a.startswith("-")],
+        )
     )
-    staged = any(a in ("-S", "--staged") for a in args) or any(
-        _short_cluster(a) and "S" in a for a in args
-    )
-    if staged and not worktree:
-        return True
-    paths, i = [], 0
+    if any(a not in CHECKOUT_FILE_OPTIONS for a in head):
+        return None
+    return _named_files(paths, workdir, ctx)
+
+
+RESTORE_STAGED_OPTIONS = ("-S", "--staged", "-q", "--quiet")
+RESTORE_FILE_OPTIONS = ("-W", "--worktree", "-q", "--quiet", "--ours", "--theirs")
+
+
+def _restore_files(args, workdir, ctx):
+    """For a git restore: [] when it leaves the working tree alone
+    (`--staged` only), the files when it restores named files in the working
+    tree alone (from the index, or `--source <ref>`), else None. Any other
+    option, abbreviated or clustered, is None, so nothing git reads
+    differently from this guard can pass."""
+    options, paths, i = [], [], 0
     while i < len(args):
         arg = args[i]
         if arg == "--":
             paths.extend(args[i + 1 :])
             break
-        if arg.startswith("--pathspec-from-file"):
-            # The paths are in a file this guard does not read.
-            return False
-        if arg in RESTORE_WITH_VALUE:
+        if arg in ("-s", "--source"):
             i += 2
             continue
-        if not arg.startswith("-"):
+        if arg.startswith("-") and not arg.startswith("--source="):
+            options.append(arg)
+        elif not arg.startswith("-"):
             paths.append(arg)
         i += 1
-    return _named_files(paths, cwd)
+    if "-S" in options or "--staged" in options:
+        return [] if all(a in RESTORE_STAGED_OPTIONS for a in options) else None
+    if any(a not in RESTORE_FILE_OPTIONS for a in options):
+        return None
+    return _named_files(paths, workdir, ctx)
 
 
 def _dangerous_git_config(key):
@@ -1120,10 +1170,23 @@ def _git(seg, ctx):
             yield Finding("high", "git reset --hard discards uncommitted work")
     elif sub == "clean" and any(a == "--force" or (_short_cluster(a) and "f" in a) for a in args):
         yield Finding("high", "git clean deletes untracked files")
-    elif sub == "checkout" and not _checkout_named_files(args, _git_dir(seg.words, ctx)):
-        yield Finding("high", "this git checkout overwrites changes in the working tree")
-    elif sub == "restore" and not _restore_named_files(args, _git_dir(seg.words, ctx)):
-        yield Finding("high", "git restore discards changes in the working tree")
+    elif sub in ("checkout", "restore"):
+        pick = _checkout_files if sub == "checkout" else _restore_files
+        files = pick(args, _git_dir(seg.words, ctx), ctx)
+        if files is None:
+            yield Finding(
+                "high",
+                "this git checkout overwrites changes in the working tree"
+                if sub == "checkout"
+                else "git restore discards changes in the working tree",
+            )
+        # A named file is overwritten as a redirect onto it would be, so it
+        # is judged the same way: a credential, a startup file, a protected
+        # deployment.
+        for path in files or ():
+            finding = _write_finding(path, ctx)
+            if finding:
+                yield finding
     elif sub == "branch" and any(
         a in ("-D", "-M", "-C", "--force")
         or (_short_cluster(a) and ("D" in a or ("d" in a and "f" in a)))

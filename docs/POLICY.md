@@ -259,12 +259,19 @@ A new tool gets its own file.
   the hook, so an agent can look up what was said before its context was
   compacted. Another session's transcript, the folder and any write stay
   critical, since a transcript can hold a secret a command printed.
-- **Discarding a named file (guard only):** `git checkout [<ref>] -- <file>`,
+- **Discarding a named file (guard only):** `git checkout -- <file>`,
   `git checkout --ours|--theirs <file>` and `git restore [--source <ref>]
-  <file>` pass when every path names one file, because they discard no more
-  than a redirect onto that file (`git show <ref>:<file> > <file>`) would.
-  The whole tree (`.`), a folder, a glob, a pathspec magic word, a path the
-  guard cannot resolve, `--pathspec-from-file` and `-f` still ask at `high`.
+  <file>` pass when every path is an existing regular file, because they
+  overwrite the working copy and nothing else, as a redirect onto the file
+  (`git show <ref>:<file> > <file>`) would. Each file is then judged as that
+  redirect is: a credential, a startup file or a protected deployment is
+  still refused. Everything else asks at `high`: the whole tree, a folder,
+  a path missing from the working tree (git could match it as a folder), a
+  glob or brace, a pathspec magic word, a path the guard cannot resolve, a
+  checkout from a ref (it overwrites the staged copy too; use `git restore
+  --source`), `-f` in any spelling, an option the guard does not know, and
+  a line that changes directory or points git at another tree (`--git-dir`,
+  `--work-tree`).
 
 ## Rule format
 

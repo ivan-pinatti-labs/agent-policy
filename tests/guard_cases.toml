@@ -129,39 +129,86 @@ command = "git restore --staged file.txt"
 expect = "none"
 [[case]]
 command = "git restore file.txt"
-expect = "none"
+expect = "ask"
 
-# A checkout or restore of named files discards no more than a redirect onto
-# each would (`git show origin/main:f > f`), so it passes (#189). The whole
-# tree, a folder, a glob, a pathspec magic word, a path this guard cannot
-# resolve, a paths file and -f still ask.
+# A checkout or restore of named files that exist passes (#189); the cases
+# for that need real files, so they are in tests/test_guard.py (NamedFiles).
+# Here the cwd does not exist, so every path below is not an existing file,
+# and everything that could reach more than one file asks: the whole tree,
+# a folder, a glob or brace, pathspec magic, an unresolved path, a paths
+# file, -f (also in a cluster or abbreviated), a checkout from a ref (it
+# overwrites the staged copy too), an option this guard does not know, and
+# a git that resolves paths somewhere the guard cannot see.
 [[case]]
 command = "git checkout -- README.md"
-expect = "none"
+expect = "ask"
 [[case]]
-command = "git checkout origin/main -- scripts/x.sh .cspell.json"
-expect = "none"
+command = "git checkout origin/main -- README.md"
+expect = "ask"
 [[case]]
-command = "git checkout --theirs -- conflicted.txt"
-expect = "none"
+command = "git checkout -qf main"
+expect = "ask"
 [[case]]
-command = "git checkout --ours conflicted.txt"
-expect = "none"
+command = "git checkout --for main"
+expect = "ask"
 [[case]]
-command = "git restore --source origin/main README.md"
-expect = "none"
+command = "git checkout --their conflicted.txt"
+expect = "ask"
 [[case]]
-command = "git restore -s HEAD~1 -- a.txt b.txt"
-expect = "none"
+command = "git checkout --ours --pathspec-from-file paths.txt"
+expect = "ask"
+[[case]]
+command = "git checkout -- {docs,lib}"
+expect = "ask"
+[[case]]
+command = "git checkout -- ~/repo/docs"
+expect = "ask"
+[[case]]
+command = "git restore -sSTABLE ."
+expect = "ask"
+[[case]]
+command = "git restore -S --no-staged ."
+expect = "ask"
+[[case]]
+command = "git restore --staged --work ."
+expect = "ask"
+[[case]]
+command = "git restore --pathspec-from-f paths.txt"
+expect = "ask"
 [[case]]
 command = "git restore --staged --worktree README.md"
+expect = "ask"
+[[case]]
+command = "git -C $DIR checkout -- README.md"
+expect = "ask"
+[[case]]
+command = "git --git-dir=/r/.git --work-tree=/r checkout -- README.md"
+expect = "ask"
+[[case]]
+command = "git --no-pager -c color.ui=never checkout -- README.md"
+expect = "ask"
+[[case]]
+command = "cd sub && git checkout -- inner"
+expect = "ask"
+[[case]]
+command = "git checkout main"
 expect = "none"
 [[case]]
-command = "git -C /tmp checkout -- README.md"
+command = "git checkout --quiet --detach main"
 expect = "none"
 [[case]]
-command = "git --no-pager --work-tree /tmp checkout -- README.md"
+command = "git restore -S -q --source=main -- file.txt"
 expect = "none"
+[[case]]
+command = "mv ~/.claude/projects/-work-project/0123-abcd.jsonl /tmp/t"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "mv $SRC /tmp/t"
+expect = "ask"
+[[case]]
+command = "ln -s ../../../.credentials.json ~/.claude/projects/-work-project/memory/MEMORY.md"
+expect = "deny"
 [[case]]
 command = "git checkout --"
 expect = "ask"
@@ -1821,15 +1868,6 @@ expect = "deny"
 command = "git restore ."
 mode = "unattended"
 expect = "deny"
-# A named file passes in every mode (#189).
-[[case]]
-command = "git restore README.md"
-mode = "unattended"
-expect = "none"
-[[case]]
-command = "git checkout origin/main -- README.md"
-mode = "unattended"
-expect = "none"
 [[case]]
 command = "git clean -fd"
 mode = "unattended"
