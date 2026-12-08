@@ -254,13 +254,14 @@ A new tool gets its own file.
   holds for Claude Code's memory notes, the files under
   `~/.claude*/projects/<project>/memory/`: an agent reads its own back, and
   may also write a `.md` note there from a shell, as its editor tool already
-  does, with a command that writes content (`tee`, a `>` redirect, `sed
-  -i`), never one that can place a link (`cp`, `mv`, `ln`). One transcript
-  is readable too: the current session's own
-  (`projects/<project>/<session>.jsonl`), the exact path Claude Code passes
-  the hook, with a command that leaves it in place (`cat`, `grep`, `tail`,
-  `jq`...), on a line that does not change directory, so an agent can look
-  up what was said before its context was compacted. Another session's
+  does, with a command that writes content (`tee`, a `>` redirect), never
+  one that can place a link (`cp`, `mv`, `ln`, a git checkout) nor `sed -i`,
+  whose backup suffix can name a path anywhere. One transcript is readable
+  too: the current session's own (`projects/<project>/<session>.jsonl`),
+  the exact path Claude Code passes the hook, with a command that leaves it
+  in place (`cat`, `grep`, `tail`, `jq`...), on a line that does not change
+  directory (`cd`, or a wrapper such as `env -C`), so an agent can look up
+  what was said before its context was compacted. Another session's
   transcript, the folder, any write and a command that compresses or moves
   it stay critical, since a transcript can hold a secret a command printed.
 - **Discarding a named file (guard only):** `git checkout -- <file>`,
@@ -271,12 +272,13 @@ A new tool gets its own file.
   redirect is: a credential, a startup file or a protected deployment is
   still refused. Everything else asks at `high`: the whole tree, a folder,
   a path missing from the working tree (git could match it as a folder), a
-  glob or brace, a pathspec magic word, a path the guard cannot resolve, a
+  glob, brace or other expansion anywhere on the command, a pathspec magic
+  word, a path the guard cannot resolve, a
   checkout from a ref (it overwrites the staged copy too; use `git restore
   --source`), `-f` in any spelling, an option the guard does not know, a
   link (git replaces the link, not its target), and a line that changes
-  directory or points git at another tree or another way of matching paths
-  (`--git-dir`, `--work-tree`, `-c core.*`, `GIT_WORK_TREE`,
+  directory or could point git at another tree or another way of matching
+  paths (a wrapper, `--git-dir`, `--work-tree`, any `-c`, `GIT_WORK_TREE`,
   `--icase-pathspecs`). A repository's own `core.worktree` and hooks are
   outside what the guard reads, as they are for every git command.
 

@@ -152,11 +152,13 @@ def evaluate(
         segs = _by_line(command, ctx["cwd"])
     # The guard reads every path against the hook's cwd; a line that changes
     # directory leaves it unable to say where a relative path points.
-    ctx["moved"] = any(seg.name in DIR_CHANGERS for seg in segs)
+    # A wrapper the parser peeled off (`env -C`, `sudo -D`) can change it too.
+    ctx["moved"] = any(seg.name in DIR_CHANGERS or seg.wrapped for seg in segs)
     # Variable names any command on the line assigns or exports, which a later
     # command on it may inherit.
     ctx["line_env"] = {
-        word.split("=", 1)[0]
+        # `NAME+=value` exports NAME too.
+        word.split("=", 1)[0].rstrip("+")
         for seg in segs
         for word in (list(seg.env) + (seg.words[1:] if seg.name in LINE_EXPORTERS else []))
     }
@@ -381,7 +383,6 @@ TRANSCRIPT_READERS = {
     "egrep",
     "fgrep",
     "rg",
-    "sed",
     "awk",
     "wc",
     "jq",
@@ -935,8 +936,8 @@ def _writer(seg, ctx):
         dests = [a.split("=", 1)[1] for a in args if a.startswith("of=")]
     elif name == "sed":
         in_place = any(
-            a == "--in-place"
-            or a.startswith("--in-place=")
+            # GNU sed takes --in-place abbreviated, down to --in.
+            (_long_prefix(a.split("=", 1)[0], ("--in-place",)) and len(a.split("=", 1)[0]) > 3)
             or (a.startswith("-") and not a.startswith("--") and "i" in a[1:])
             for a in args
         )
@@ -970,7 +971,9 @@ def _writer(seg, ctx):
                 yield Finding("critical", f"mv moves {cred} away, which holds credentials")
 
 
-NOTE_WRITERS = {"tee", "sed", "dd", "truncate", "yq", "jq"}
+# Not sed: its -i takes a backup suffix that can name a path anywhere, and
+# GNU sed takes --in-place abbreviated.
+NOTE_WRITERS = {"tee", "dd", "truncate", "yq", "jq"}
 
 
 def _write_finding(path, ctx, note=True):
@@ -1086,14 +1089,12 @@ def _git_dir(seg, ctx):
     cwd, i = ctx["cwd"], 1
     while i < len(words) and words[i].startswith("-"):
         word = words[i]
-        if word in ("-C", "-c") and i + 1 < len(words):
+        # Any -c could set core.worktree, or include a file that does.
+        if word == "-C" and i + 1 < len(words):
             value = words[i + 1]
-            if word == "-c" and value.lower().startswith("core."):
+            if _unresolved(value):
                 return None
-            if word == "-C":
-                if _unresolved(value):
-                    return None
-                cwd = containers.expand(value, cwd, ctx["home"])
+            cwd = containers.expand(value, cwd, ctx["home"])
             i += 2
         elif word in GIT_PATH_NEUTRAL:
             i += 1
@@ -1151,7 +1152,7 @@ CHECKOUT_FILE_OPTIONS = ("--ours", "--theirs", "-2", "-3", "-q", "--quiet")
 def _expands(args):
     """Whether any word holds an expansion the shell runs before git sees it
     (`--source $REF` can split into a ref and `.`)."""
-    return any("$" in a or "`" in a for a in args)
+    return any(c in a for a in args for c in "$`{}")
 
 
 def _checkout_files(args, workdir, ctx):
@@ -1278,7 +1279,9 @@ def _git(seg, ctx):
         # is judged the same way: a credential, a startup file, a protected
         # deployment.
         for path in files or ():
-            finding = _write_finding(path, ctx)
+            # git may write a link from the index, so a memory note is not
+            # exempt here.
+            finding = _write_finding(path, ctx, note=False)
             if finding:
                 yield finding
     elif sub == "branch" and any(

@@ -229,9 +229,19 @@ class NamedFiles(unittest.TestCase):
                 self.assertEqual("none", self.decide("git restore -s HEAD~1 -- a.txt", mode))
                 self.assertEqual("none", self.decide("git restore --source=main -W a.txt", mode))
                 self.assertEqual("none", self.decide("git --no-pager restore a.txt", mode))
-                self.assertEqual(
-                    "none", self.decide("git -P -c color.ui=never restore a.txt", mode)
-                )
+                self.assertEqual("none", self.decide("git -P restore a.txt", mode))
+
+    def test_round_three_bypasses_ask(self):
+        # Any -c: it could set core.worktree or include a file that does.
+        self.assertEqual("ask", self.decide("git -c color.ui=never restore a.txt"))
+        self.assertEqual("ask", self.decide("git -c include.path=/tmp/w restore a.txt"))
+        # A brace the shell expands before git sees the source.
+        self.assertEqual("ask", self.decide("git restore --source {HEAD,.} a.txt"))
+        self.assertEqual("ask", self.decide("git restore -S {--worktree,.}"))
+        # A wrapper that can change directory.
+        self.assertEqual("ask", self.decide("env -C /other git restore a.txt"))
+        # NAME+= exports NAME.
+        self.assertEqual("ask", self.decide("export GIT_WORK_TREE+=/r; git restore a.txt"))
 
     def test_a_link_asks(self):
         (self.project / "link.txt").symlink_to(self.project / "a.txt")
