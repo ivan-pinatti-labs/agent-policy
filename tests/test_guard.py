@@ -178,11 +178,46 @@ class NamedFiles(unittest.TestCase):
 
         shutil.rmtree(self.root)
 
-    def decide(self, command, mode="hardened"):
+    def decide(self, command, mode="hardened", **env):
         finding = evaluate(
-            command, str(self.project), env=self.env, inspector=fake_inspect, mode=mode
+            command,
+            str(self.project),
+            env=dict(self.env, **env),
+            inspector=fake_inspect,
+            mode=mode,
         )
         return finding.decision if finding else "none"
+
+    def test_ours_and_theirs_in_short(self):
+        self.assertEqual("none", self.decide("git checkout -2 a.txt"))
+        self.assertEqual("ask", self.decide("git checkout -3 docs"))
+
+    def test_an_expansion_before_git_asks(self):
+        self.assertEqual("ask", self.decide("git restore --source $REF a.txt"))
+        self.assertEqual("ask", self.decide("git checkout -- `echo a.txt`"))
+
+    def test_variables_that_move_git_ask(self):
+        self.assertEqual("ask", self.decide("export GIT_ICASE_PATHSPECS=1; git restore a.txt"))
+        self.assertEqual("ask", self.decide("GIT_CONFIG_COUNT=1 git restore a.txt"))
+        self.assertEqual("ask", self.decide("git restore a.txt", GIT_WORK_TREE="/r"))
+        self.assertEqual("ask", self.decide("git restore a.txt", GIT_LITERAL_PATHSPECS="1"))
+        self.assertEqual("ask", self.decide("git restore a.txt", GIT_CONFIG_KEY_0="core.worktree"))
+        self.assertEqual(
+            "ask",
+            self.decide("git restore a.txt", GIT_CONFIG_PARAMETERS="'core.worktree'='/r'"),
+        )
+
+    def test_a_workbench_environment_moves_nothing(self):
+        self.assertEqual(
+            "none",
+            self.decide(
+                "git restore a.txt",
+                GIT_CONFIG_COUNT="1",
+                GIT_CONFIG_KEY_0="safe.directory",
+                GIT_CONFIG_PARAMETERS="'http.proxy'='http://proxy:3128'",
+                GIT_AUTHOR_NAME="x",
+            ),
+        )
 
     def test_existing_files_pass_in_every_mode(self):
         for mode in ("hardened", "supervised", "unattended"):

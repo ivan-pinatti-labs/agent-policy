@@ -118,6 +118,9 @@ def for_mode(finding, mode):
     return finding
 
 
+LINE_EXPORTERS = {"export", "declare", "typeset", "readonly", "local"}
+
+
 def evaluate(
     command, cwd, env=None, inspector=containers.inspect, mode="hardened", transcript=None
 ):
@@ -150,6 +153,13 @@ def evaluate(
     # The guard reads every path against the hook's cwd; a line that changes
     # directory leaves it unable to say where a relative path points.
     ctx["moved"] = any(seg.name in DIR_CHANGERS for seg in segs)
+    # Variable names any command on the line assigns or exports, which a later
+    # command on it may inherit.
+    ctx["line_env"] = {
+        word.split("=", 1)[0]
+        for seg in segs
+        for word in (list(seg.env) + (seg.words[1:] if seg.name in LINE_EXPORTERS else []))
+    }
     if ctx["moved"]:
         # A relative name could then be another session's transcript.
         ctx["transcript"] = None
@@ -964,6 +974,9 @@ NOTE_WRITERS = {"tee", "sed", "dd", "truncate", "yq", "jq"}
 
 
 def _write_finding(path, ctx, note=True):
+    # After a `cd`, a relative name read against the hook's cwd may be a
+    # memory note there and a file anywhere else in fact.
+    note = note and not ctx.get("moved")
     cred = containers.credential_target(path, ctx["home"], writing=note)
     if cred:
         return Finding("critical", f"overwrites {cred}, which holds credentials")
@@ -1035,6 +1048,20 @@ GIT_PATH_NEUTRAL = ("--no-pager", "-P", "--no-optional-locks", "--no-replace-obj
 GIT_PATH_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")
 
 
+def _env_moves_git(env):
+    """Whether the hook's environment points git at another tree, changes
+    how it matches a pathspec, or sets any core.* config."""
+    for key, value in env.items():
+        value = str(value).lower()
+        if key in ("GIT_DIR", "GIT_WORK_TREE") or key.endswith("_PATHSPECS"):
+            return True
+        if key == "GIT_CONFIG_PARAMETERS" and "core." in value:
+            return True
+        if key.startswith("GIT_CONFIG_KEY_") and value.startswith("core."):
+            return True
+    return False
+
+
 def _git_dir(seg, ctx):
     """The folder a git command resolves its paths in: the cwd, moved by
     each `-C <dir>`. None when the guard cannot know it: the line changes
@@ -1042,8 +1069,18 @@ def _git_dir(seg, ctx):
     another global option or variable points git at another tree or changes
     how it matches a pathspec."""
     words = seg.words
-    if ctx.get("moved") or any(
-        key in GIT_PATH_ENV or key.endswith("_PATHSPECS") for key in seg.env
+    # The variables this command gets: its own assignments and ones exported
+    # earlier on the line, judged by name, and the environment the hook runs
+    # in, judged by what it sets (a workbench sets safe.directory and a proxy
+    # through GIT_CONFIG_*, which move nothing).
+    names = set(seg.env) | ctx.get("line_env", set())
+    if (
+        ctx.get("moved")
+        or any(
+            key in GIT_PATH_ENV or key.endswith("_PATHSPECS") or key.startswith("GIT_CONFIG")
+            for key in names
+        )
+        or _env_moves_git(ctx["env"])
     ):
         return None
     cwd, i = ctx["cwd"], 1
@@ -1105,9 +1142,16 @@ def _long_prefix(arg, names):
 # options git would also take abbreviated. A checkout with none of them
 # still passes as it did (a branch switch); one with any of them passes only
 # in a named file form below.
-CHECKOUT_DISCARDS = ("--", ".", "-f")
+# -2 and -3 are git's short spellings of --ours and --theirs.
+CHECKOUT_DISCARDS = ("--", ".", "-f", "-2", "-3")
 CHECKOUT_DISCARD_LONG = ("--force", "--ours", "--theirs", "--pathspec-from-file")
-CHECKOUT_FILE_OPTIONS = ("--ours", "--theirs", "-q", "--quiet")
+CHECKOUT_FILE_OPTIONS = ("--ours", "--theirs", "-2", "-3", "-q", "--quiet")
+
+
+def _expands(args):
+    """Whether any word holds an expansion the shell runs before git sees it
+    (`--source $REF` can split into a ref and `.`)."""
+    return any("$" in a or "`" in a for a in args)
 
 
 def _checkout_files(args, workdir, ctx):
@@ -1123,6 +1167,8 @@ def _checkout_files(args, workdir, ctx):
         for a in args
     ):
         return []
+    if _expands(args):
+        return None
     head, paths = (
         (args[: args.index("--")], args[args.index("--") + 1 :])
         if "--" in args
@@ -1146,6 +1192,8 @@ def _restore_files(args, workdir, ctx):
     tree alone (from the index, or `--source <ref>`), else None. Any other
     option, abbreviated or clustered, is None, so nothing git reads
     differently from this guard can pass."""
+    if _expands(args):
+        return None
     options, paths, i = [], [], 0
     while i < len(args):
         arg = args[i]
