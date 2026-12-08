@@ -230,7 +230,7 @@ def main(argv):
     if payload.get("permission_mode") == "plan":
         allowed = []
     try:
-        finding = evaluate(command, cwd, mode=mode)
+        finding = evaluate(command, cwd, mode=mode, transcript=payload.get("transcript_path"))
         approved = finding is None and approve(command, cwd, allowed)
     except Exception:
         respond("deny", UNCHECKED, shown)

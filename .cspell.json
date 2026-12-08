@@ -6,6 +6,7 @@
     "appconfig",
     "appconfigdata",
     "iotwireless",
+    "pathspec",
     "argjson",
     "artifacthub",
     "askpass",

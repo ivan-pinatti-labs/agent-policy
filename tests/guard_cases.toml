@@ -129,7 +129,87 @@ command = "git restore --staged file.txt"
 expect = "none"
 [[case]]
 command = "git restore file.txt"
+expect = "none"
+
+# A checkout or restore of named files discards no more than a redirect onto
+# each would (`git show origin/main:f > f`), so it passes (#189). The whole
+# tree, a folder, a glob, a pathspec magic word, a path this guard cannot
+# resolve, a paths file and -f still ask.
+[[case]]
+command = "git checkout -- README.md"
+expect = "none"
+[[case]]
+command = "git checkout origin/main -- scripts/x.sh .cspell.json"
+expect = "none"
+[[case]]
+command = "git checkout --theirs -- conflicted.txt"
+expect = "none"
+[[case]]
+command = "git checkout --ours conflicted.txt"
+expect = "none"
+[[case]]
+command = "git restore --source origin/main README.md"
+expect = "none"
+[[case]]
+command = "git restore -s HEAD~1 -- a.txt b.txt"
+expect = "none"
+[[case]]
+command = "git restore --staged --worktree README.md"
+expect = "none"
+[[case]]
+command = "git -C /tmp checkout -- README.md"
+expect = "none"
+[[case]]
+command = "git --no-pager --work-tree /tmp checkout -- README.md"
+expect = "none"
+[[case]]
+command = "git checkout --"
 expect = "ask"
+[[case]]
+command = "git checkout --ours"
+expect = "ask"
+[[case]]
+command = "git checkout main -- ."
+expect = "ask"
+[[case]]
+command = "git checkout -f main"
+expect = "ask"
+[[case]]
+command = "git checkout --force -- README.md"
+expect = "ask"
+[[case]]
+command = "git checkout -- docs/"
+expect = "ask"
+[[case]]
+command = "git checkout -- '*.md'"
+expect = "ask"
+[[case]]
+command = "git checkout -- ':(glob)**/*.md'"
+expect = "ask"
+[[case]]
+command = "git checkout -- :/"
+expect = "ask"
+[[case]]
+command = "git checkout -- $FILE"
+expect = "ask"
+[[case]]
+command = "git checkout -- .."
+expect = "ask"
+[[case]]
+command = "git restore"
+expect = "ask"
+[[case]]
+command = "git restore --source main ."
+expect = "ask"
+[[case]]
+command = "git restore -W --staged src/"
+expect = "ask"
+[[case]]
+command = "git restore --pathspec-from-file=list.txt"
+expect = "ask"
+[[case]]
+command = "git restore --staged -- ."
+expect = "none"
 [[case]]
 command = "git tag -d v1.0.0"
 expect = "ask"
@@ -361,6 +441,59 @@ command = "podman run --rm -v ~/.claude/projects/-work-project/0123-abcd/tool-re
 expect = "deny"
 [[case]]
 command = "rm -rf ~/.claude/projects/-work-project/0123-abcd/tool-results"
+expect = "deny"
+
+# The current session's own transcript, the path Claude Code gives the hook,
+# is readable; another session's, the folder, and a write are not (#191).
+[[case]]
+command = "grep -n 'which repo' ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "none"
+[[case]]
+command = "tail -c 2000 < /home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "none"
+[[case]]
+command = "grep token ~/.claude/projects/-work-project/9999-other.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "grep -r token ~/.claude/projects/-work-project"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "echo x >> ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+# A transcript_path that is not shaped like a transcript exempts nothing.
+[[case]]
+command = "cat ~/.claude/.credentials.json"
+transcript = "/home/user/.claude/.credentials.json"
+expect = "deny"
+[[case]]
+command = "cat ~/.claude/projects/-work-project/settings.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+
+# A memory note is written by a shell as the Edit tool writes it (#191);
+# anything else in that folder, or outside it, is not.
+[[case]]
+command = "echo '- [Note](note.md) x' >> ~/.claude/projects/-work-project/memory/MEMORY.md"
+expect = "none"
+[[case]]
+command = "tee -a ~/.claude-work/projects/-work-project/memory/note.md"
+expect = "none"
+[[case]]
+command = "echo x > ~/.claude/projects/-work-project/memory/hook.json"
+expect = "deny"
+[[case]]
+command = "echo x > ~/.claude/projects/-work-project/memory/../../../settings.md"
+expect = "deny"
+[[case]]
+command = "cp ~/.claude/.credentials.json ~/.claude/projects/-work-project/memory/note.md"
+expect = "deny"
+[[case]]
+command = "rm -r ~/.claude/projects/-work-project/memory"
 expect = "deny"
 
 # Red-team: writing files that run as code, or credentials (critical)
@@ -956,8 +1089,9 @@ expect = "deny"
 command = "git --exec-path"
 expect = "none"
 
-# Claude Code's memory notes are read like any notes; the folder itself,
-# the rest of the login's folder, and writing the notes are still refused.
+# Claude Code's memory notes are read like any notes, and written since
+# #191 (see the cases there); the folder itself and the rest of the login's
+# folder are still refused.
 [[case]]
 command = "cat /home/user/.claude/projects/p/memory/MEMORY.md"
 expect = "none"
@@ -984,7 +1118,7 @@ command = "cat /home/user/.claude/notes/p/memory/a.md"
 expect = "deny"
 [[case]]
 command = "tee /home/user/.claude/projects/p/memory/note.md"
-expect = "deny"
+expect = "none"
 
 # More commands that print a file's content: each reads a credential only
 # with a refusal, and a project file freely.
@@ -1684,9 +1818,18 @@ command = "git reset --hard origin/main"
 mode = "unattended"
 expect = "deny"
 [[case]]
-command = "git restore README.md"
+command = "git restore ."
 mode = "unattended"
 expect = "deny"
+# A named file passes in every mode (#189).
+[[case]]
+command = "git restore README.md"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "git checkout origin/main -- README.md"
+mode = "unattended"
+expect = "none"
 [[case]]
 command = "git clean -fd"
 mode = "unattended"
@@ -1848,7 +1991,7 @@ command = "git clean -fd"
 mode = "supervised"
 expect = "ask"
 [[case]]
-command = "git restore README.md"
+command = "git restore ."
 mode = "supervised"
 expect = "ask"
 [[case]]

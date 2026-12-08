@@ -118,7 +118,12 @@ def for_mode(finding, mode):
     return finding
 
 
-def evaluate(command, cwd, env=None, inspector=containers.inspect, mode="hardened"):
+def evaluate(
+    command, cwd, env=None, inspector=containers.inspect, mode="hardened", transcript=None
+):
+    """The worst finding on `command`, or None. `transcript` is the current
+    session's own transcript, as the hook payload names it: the one file of
+    its kind a command may read."""
     env = os.environ if env is None else env
     home = env.get("HOME", os.path.expanduser("~"))
     ctx = {
@@ -127,6 +132,7 @@ def evaluate(command, cwd, env=None, inspector=containers.inspect, mode="hardene
         "env": env,
         "inspect": inspector,
         "protected": containers.protected_paths(env),
+        "transcript": transcript if isinstance(transcript, str) and transcript else None,
     }
     unparsed = Finding(
         "high", "the command line could not be parsed, so it was not checked", "parse", "parse"
@@ -520,7 +526,9 @@ def _redirects(seg, ctx):
             continue
         path = containers.expand(target, ctx["cwd"], ctx["home"])
         if op in INPUT_REDIRECTS:
-            cred = containers.credential_target(path, ctx["home"], reading=True)
+            cred = containers.credential_target(
+                path, ctx["home"], reading=True, transcript=ctx.get("transcript")
+            )
             if cred:
                 yield Finding(
                     "critical", f"reads {cred} through a redirect, which holds credentials"
@@ -871,7 +879,9 @@ def _reader(seg, ctx):
             )
             continue
         path = containers.expand(token, ctx["cwd"], ctx["home"])
-        cred = containers.credential_target(path, ctx["home"], reading=True)
+        cred = containers.credential_target(
+            path, ctx["home"], reading=True, transcript=ctx.get("transcript")
+        )
         if cred:
             yield Finding("critical", f"{seg.name} reads {cred}, which holds credentials")
 
@@ -910,7 +920,7 @@ def _writer(seg, ctx):
 
 
 def _write_finding(path, ctx):
-    cred = containers.credential_target(path, ctx["home"])
+    cred = containers.credential_target(path, ctx["home"], writing=True)
     if cred:
         return Finding("critical", f"overwrites {cred}, which holds credentials")
     runs = containers.exec_target(path, ctx["cwd"], ctx["home"])
@@ -973,6 +983,94 @@ def _short_cluster(arg):
     return arg.startswith("-") and not arg.startswith("--") and len(arg) > 1
 
 
+def _git_dir(words, ctx):
+    """The folder a git command acts in: the cwd, moved by each `-C <dir>`."""
+    cwd, i = ctx["cwd"], 1
+    while i < len(words) and words[i].startswith("-"):
+        if words[i] in GIT_GLOBAL_WITH_VALUE:
+            if words[i] == "-C" and i + 1 < len(words):
+                cwd = os.path.join(cwd, words[i + 1])
+            i += 2
+        else:
+            i += 1
+    return cwd
+
+
+# A pathspec that can stand for more than the file it names: a glob, a magic
+# prefix (`:(glob)`, `:/`), the whole tree, or a folder.
+PATHSPEC_WIDE = "*?["
+
+
+def _named_files(paths, cwd):
+    """Whether every path names one file, so a checkout or restore of them
+    discards no more than a redirect onto each would (#189)."""
+    if not paths:
+        return False
+    for path in paths:
+        if (
+            path in (".", "..")
+            or path.endswith("/")
+            or path.startswith(":")
+            or any(c in path for c in PATHSPEC_WIDE)
+            or _unresolved(path)
+            or os.path.isdir(os.path.join(cwd, path))
+        ):
+            return False
+    return True
+
+
+# The words that made every git checkout ask before #189; a checkout with
+# none of them still passes as it did.
+CHECKOUT_DISCARDS = ("--", ".", "-f", "--force", "--ours", "--theirs")
+
+
+def _checkout_named_files(args, cwd):
+    """Whether a git checkout touches only named files, or none at all.
+    `-f` stays refused: it throws away every local change on a branch switch."""
+    if not any(a in CHECKOUT_DISCARDS for a in args):
+        return True
+    if any(a in ("-f", "--force", ".") for a in args):
+        return False
+    if "--" in args:
+        paths = args[args.index("--") + 1 :]
+    else:
+        # `git checkout --ours <file>...` during a merge.
+        paths = [a for a in args if not a.startswith("-")]
+    return _named_files(paths, cwd)
+
+
+RESTORE_WITH_VALUE = ("-s", "--source", "--conflict")
+
+
+def _restore_named_files(args, cwd):
+    """Whether a git restore leaves the working tree alone (`--staged` only)
+    or restores only named files in it."""
+    worktree = any(a in ("-W", "--worktree") for a in args) or any(
+        _short_cluster(a) and "W" in a for a in args
+    )
+    staged = any(a in ("-S", "--staged") for a in args) or any(
+        _short_cluster(a) and "S" in a for a in args
+    )
+    if staged and not worktree:
+        return True
+    paths, i = [], 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            paths.extend(args[i + 1 :])
+            break
+        if arg.startswith("--pathspec-from-file"):
+            # The paths are in a file this guard does not read.
+            return False
+        if arg in RESTORE_WITH_VALUE:
+            i += 2
+            continue
+        if not arg.startswith("-"):
+            paths.append(arg)
+        i += 1
+    return _named_files(paths, cwd)
+
+
 def _dangerous_git_config(key):
     k = key.lower().split("=", 1)[0]
     if k.startswith(
@@ -1022,13 +1120,9 @@ def _git(seg, ctx):
             yield Finding("high", "git reset --hard discards uncommitted work")
     elif sub == "clean" and any(a == "--force" or (_short_cluster(a) and "f" in a) for a in args):
         yield Finding("high", "git clean deletes untracked files")
-    elif sub == "checkout" and any(
-        a in ("--", ".", "-f", "--force", "--ours", "--theirs") for a in args
-    ):
+    elif sub == "checkout" and not _checkout_named_files(args, _git_dir(seg.words, ctx)):
         yield Finding("high", "this git checkout overwrites changes in the working tree")
-    elif sub == "restore" and (
-        "--staged" not in args or any(a in ("-W", "--worktree") for a in args)
-    ):
+    elif sub == "restore" and not _restore_named_files(args, _git_dir(seg.words, ctx)):
         yield Finding("high", "git restore discards changes in the working tree")
     elif sub == "branch" and any(
         a in ("-D", "-M", "-C", "--force")

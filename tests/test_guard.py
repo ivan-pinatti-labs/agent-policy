@@ -48,6 +48,7 @@ class GuardCases(unittest.TestCase):
                     env=ENV,
                     inspector=fake_inspect,
                     mode=case.get("mode", "hardened"),
+                    transcript=case.get("transcript"),
                 )
                 got = finding.decision if finding else "none"
                 self.assertEqual(case["expect"], got, finding.reason if finding else "no finding")
@@ -147,6 +148,40 @@ class Symlinks(unittest.TestCase):
         self.assertEqual("none", self.decide("cat notes.md"))
 
 
+class NamedFiles(unittest.TestCase):
+    """A checkout or restore passes for named files, never for a folder (#189)."""
+
+    def setUp(self):
+        import tempfile
+
+        self.project = Path(tempfile.mkdtemp())
+        (self.project / "docs").mkdir()
+        (self.project / "sub" / "inner").mkdir(parents=True)
+        (self.project / "a.txt").write_text("")
+
+    def tearDown(self):
+        import shutil
+
+        shutil.rmtree(self.project)
+
+    def decide(self, command):
+        finding = evaluate(command, str(self.project), env=ENV, inspector=fake_inspect)
+        return finding.decision if finding else "none"
+
+    def test_a_file_passes(self):
+        self.assertEqual("none", self.decide("git checkout -- a.txt"))
+        self.assertEqual("none", self.decide("git restore a.txt"))
+
+    def test_a_folder_asks(self):
+        self.assertEqual("ask", self.decide("git checkout -- docs"))
+        self.assertEqual("ask", self.decide("git restore --source main docs"))
+        self.assertEqual("ask", self.decide("git checkout -- a.txt docs"))
+
+    def test_a_folder_under_git_dash_c_asks(self):
+        self.assertEqual("ask", self.decide("git -C sub checkout -- inner"))
+        self.assertEqual("none", self.decide("git -C sub checkout -- a.txt"))
+
+
 class HookProtocol(unittest.TestCase):
     """The hook's stdout, as each agent reads it."""
 
@@ -164,7 +199,7 @@ class HookProtocol(unittest.TestCase):
 
         shutil.rmtree(cls.tmp)
 
-    def run_hook(self, agent, command, mode="default", extra=()):
+    def run_hook(self, agent, command, mode="default", extra=(), transcript=None):
         payload = {
             "tool_name": "Bash",
             "tool_input": {"command": command},
@@ -172,6 +207,8 @@ class HookProtocol(unittest.TestCase):
             "session_id": "test",
             "permission_mode": mode,
         }
+        if transcript:
+            payload["transcript_path"] = transcript
         env = dict(os.environ, **ENV)
         guard = [sys.executable, str(ROOT / "hooks" / "guard")]
         proc = subprocess.run(
@@ -186,6 +223,12 @@ class HookProtocol(unittest.TestCase):
 
     def test_silent_when_nothing_found(self):
         self.assertIsNone(self.run_hook("claude", "git status"))
+
+    def test_the_payload_names_the_readable_transcript(self):
+        own = f"{ENV['HOME']}/.claude/projects/-work-project/0123-abcd.jsonl"
+        self.assertIsNone(self.run_hook("claude", f"grep -c x {own}", transcript=own))
+        out = self.run_hook("claude", f"grep -c x {own}")
+        self.assertEqual("deny", out["permissionDecision"])
 
     def test_allows_what_only_the_guard_can_read(self):
         out = self.run_hook("claude", "git -C /work/other status")

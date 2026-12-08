@@ -142,8 +142,9 @@ only the session's own L2 engine. Without such an environment, run
 hardened.
 
 Everything else that asks under hardened is denied unattended, among it:
-discarding work (`git reset --hard`, `restore`, `clean`, a checkout over
-changes), `git worktree remove --force`, deleting or moving a tag, pushing
+discarding work (`git reset --hard`, `clean`, a `restore` or a checkout of
+the whole tree, a folder or a glob), `git worktree remove --force`, deleting
+or moving a tag, pushing
 straight to `main`, `find -exec` and `-delete`, a request body sent with
 `curl` or `wget`, privileged containers, a GraphQL query read from a file,
 `gh api` PUT and DELETE, repository settings, secrets and gists, and a
@@ -251,7 +252,19 @@ A new tool gets its own file.
   itself is not: a recursive read that follows links (`grep -R`) could walk
   out of it. Writing, mounting or removing it is still critical. The same
   holds for Claude Code's memory notes, the files under
-  `~/.claude*/projects/<project>/memory/`: an agent reads its own back.
+  `~/.claude*/projects/<project>/memory/`: an agent reads its own back, and
+  may also write a `.md` note there from a shell, as its editor tool already
+  does. One transcript is readable too: the current session's own
+  (`projects/<project>/<session>.jsonl`), the exact path Claude Code passes
+  the hook, so an agent can look up what was said before its context was
+  compacted. Another session's transcript, the folder and any write stay
+  critical, since a transcript can hold a secret a command printed.
+- **Discarding a named file (guard only):** `git checkout [<ref>] -- <file>`,
+  `git checkout --ours|--theirs <file>` and `git restore [--source <ref>]
+  <file>` pass when every path names one file, because they discard no more
+  than a redirect onto that file (`git show <ref>:<file> > <file>`) would.
+  The whole tree (`.`), a folder, a glob, a pathspec magic word, a path the
+  guard cannot resolve, `--pathspec-from-file` and `-f` still ask at `high`.
 
 ## Rule format
 
