@@ -272,8 +272,9 @@ A new tool gets its own file.
   redirect is: a credential, a startup file or a protected deployment is
   still refused. Everything else asks at `high`: the whole tree, a folder,
   a path missing from the working tree (git could match it as a folder), a
-  glob, brace or other expansion anywhere on the command, a pathspec magic
-  word, a path the guard cannot resolve, a
+  glob, brace or other expansion anywhere on the command, a `.` or `..`
+  component, a pathspec magic word, a variable set on the line by a means
+  the guard does not track (`set -a`, `printf -v`, `read`), a
   checkout from a ref (it overwrites the staged copy too; use `git restore
   --source`), `-f` in any spelling, an option the guard does not know, a
   link (git replaces the link, not its target), and a line that changes

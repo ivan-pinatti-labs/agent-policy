@@ -229,6 +229,13 @@ command = "sed --in-pla s/a/b/ /home/user/.claude/projects/-work-project/0123-ab
 transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
 expect = "deny"
 [[case]]
+command = "rg --pre rm . /home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "sed --i s/a/b/ ~/.bashrc"
+expect = "deny"
+[[case]]
 command = "sed -n 1p /home/user/.claude/projects/-work-project/0123-abcd.jsonl"
 transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
 expect = "deny"

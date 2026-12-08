@@ -24,7 +24,7 @@ import re
 from dataclasses import dataclass
 
 from . import containers
-from .shell import DIR_CHANGERS, ParseError, lines, segments
+from .shell import ANYTHING_SETTERS, DIR_CHANGERS, SETTERS, ParseError, lines, segments
 
 # severity -> (decision, rank). Higher rank wins when several fire. Kept in
 # step with tools/render.py's SEVERITY map and docs/POLICY.md.
@@ -154,6 +154,13 @@ def evaluate(
     # directory leaves it unable to say where a relative path points.
     # A wrapper the parser peeled off (`env -C`, `sudo -D`) can change it too.
     ctx["moved"] = any(seg.name in DIR_CHANGERS or seg.wrapped for seg in segs)
+    # A command that sets variables by a means this guard does not track
+    # (set -a, printf -v, read, eval, source...).
+    ctx["sets_variables"] = any(
+        seg.name in SETTERS or seg.name in ANYTHING_SETTERS or seg.name == "set"
+        for seg in segs
+        if seg.name not in LINE_EXPORTERS
+    )
     # Variable names any command on the line assigns or exports, which a later
     # command on it may inherit.
     ctx["line_env"] = {
@@ -374,22 +381,20 @@ def _without_git_dirs(words):
 # their arguments is caught, not only the destination _writer checks.
 # The readers that print or search a file and leave it in place, the only
 # ones the current session's transcript is exempt for (#191).
+# None of them can run a command on the file: rg --pre, awk's system(),
+# bat's and less's pagers and sed's in-place write can, so they are left out.
 TRANSCRIPT_READERS = {
     "cat",
-    "bat",
     "head",
     "tail",
     "grep",
     "egrep",
     "fgrep",
-    "rg",
-    "awk",
     "wc",
     "jq",
     "cut",
     "tac",
     "nl",
-    "less",
 }
 
 READERS = {
@@ -936,8 +941,8 @@ def _writer(seg, ctx):
         dests = [a.split("=", 1)[1] for a in args if a.startswith("of=")]
     elif name == "sed":
         in_place = any(
-            # GNU sed takes --in-place abbreviated, down to --in.
-            (_long_prefix(a.split("=", 1)[0], ("--in-place",)) and len(a.split("=", 1)[0]) > 3)
+            # GNU sed takes --in-place abbreviated, down to --i.
+            _long_prefix(a.split("=", 1)[0], ("--in-place",))
             or (a.startswith("-") and not a.startswith("--") and "i" in a[1:])
             for a in args
         )
@@ -1076,6 +1081,10 @@ def _git_dir(seg, ctx):
     # earlier on the line, judged by name, and the environment the hook runs
     # in, judged by what it sets (a workbench sets safe.directory and a proxy
     # through GIT_CONFIG_*, which move nothing).
+    if ctx.get("sets_variables"):
+        # `set -a`, `printf -v`, `read` and the like set names this guard
+        # does not track, which git may then inherit.
+        return None
     names = set(seg.env) | ctx.get("line_env", set())
     if (
         ctx.get("moved")
@@ -1120,7 +1129,13 @@ def _named_files(paths, workdir, ctx):
         return None
     files = []
     for path in paths:
-        if path.startswith((":", "-")) or any(c in path for c in PATHSPEC_WIDE):
+        # git normalizes `lnk/../docs` to `docs` without following lnk, while
+        # a realpath follows it, so a `.` or `..` component is never named.
+        if (
+            path.startswith((":", "-"))
+            or any(c in path for c in PATHSPEC_WIDE)
+            or any(part in (".", "..") for part in path.split("/"))
+        ):
             return None
         # git replaces a link itself, not the file it points at, so a link
         # is judged as what it is, never as its target.
@@ -1152,7 +1167,7 @@ CHECKOUT_FILE_OPTIONS = ("--ours", "--theirs", "-2", "-3", "-q", "--quiet")
 def _expands(args):
     """Whether any word holds an expansion the shell runs before git sees it
     (`--source $REF` can split into a ref and `.`)."""
-    return any(c in a for a in args for c in "$`{}")
+    return any(c in a for a in args for c in "$`{}*?[")
 
 
 def _checkout_files(args, workdir, ctx):

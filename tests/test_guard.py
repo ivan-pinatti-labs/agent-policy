@@ -243,6 +243,15 @@ class NamedFiles(unittest.TestCase):
         # NAME+= exports NAME.
         self.assertEqual("ask", self.decide("export GIT_WORK_TREE+=/r; git restore a.txt"))
 
+    def test_self_review_bypasses_ask(self):
+        # A glob in the source value can split into a ref and a folder.
+        self.assertEqual("ask", self.decide("git restore --source HEAD* a.txt"))
+        # git normalizes `..` lexically, a realpath follows links first.
+        self.assertEqual("ask", self.decide("git restore docs/../a.txt"))
+        # Variables set by means the guard does not track.
+        self.assertEqual("ask", self.decide("printf -v GIT_WORK_TREE %s /o; git restore a.txt"))
+        self.assertEqual("ask", self.decide("set -a; git restore a.txt"))
+
     def test_a_link_asks(self):
         (self.project / "link.txt").symlink_to(self.project / "a.txt")
         self.assertEqual("ask", self.decide("git checkout -- link.txt"))
@@ -263,7 +272,7 @@ class NamedFiles(unittest.TestCase):
         self.assertEqual("ask", self.decide("git -C sub checkout -- a.txt"))
 
     def test_a_named_file_is_judged_as_a_write(self):
-        self.assertEqual("deny", self.decide("git restore ../home/.bashrc"))
+        self.assertEqual("deny", self.decide(f"git -C {self.home} restore .bashrc"))
         self.assertEqual("deny", self.decide(f"git -C {self.home}/.ssh restore id_ed25519"))
         self.assertEqual("deny", self.decide(f"git -C {self.home}/live restore config.yaml"))
 
