@@ -260,7 +260,9 @@ A new tool gets its own file.
   too: the current session's own (`projects/<project>/<session>.jsonl`),
   the exact path Claude Code passes the hook, with a command that leaves it
   in place (`cat`, `grep`, `tail`, `jq`...), on a line that does not change
-  directory (`cd`, or a wrapper such as `env -C`), so an agent can look up
+  directory (`cd`, or a wrapper such as `env -C`), set `HOME`, or set a
+  variable by a means the guard does not track (`printf -v`, `read`,
+  `set -a`), so an agent can look up
   what was said before its context was compacted. Another session's
   transcript, the folder, any write and a command that compresses or moves
   it stay critical, since a transcript can hold a secret a command printed.
@@ -281,7 +283,8 @@ A new tool gets its own file.
   --source`), `-f` and `-p` in any spelling, an option the guard does not know, a
   link (git replaces the link, not its target), and a line that changes
   directory or could point git at another tree or another way of matching
-  paths (a wrapper, `--git-dir`, `--work-tree`, any `-c`, `GIT_WORK_TREE`,
+  paths (a wrapper, `--git-dir`, `--work-tree`, any `-c`, any `GIT_*`
+  variable set on the line such as `GIT_WORK_TREE` or `GIT_INDEX_FILE`,
   `--icase-pathspecs`). A repository's own `core.worktree` and hooks are
   outside what the guard reads, as they are for every git command.
 

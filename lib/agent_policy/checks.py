@@ -172,8 +172,10 @@ def evaluate(
     # A line that sets HOME moves `~` for the shell but not for this guard,
     # which reads it with the hook's HOME, so it is no better than a cd.
     ctx["moved"] = ctx["moved"] or "HOME" in ctx["line_env"]
-    if ctx["moved"]:
-        # A relative name could then be another session's transcript.
+    if ctx["moved"] or ctx["sets_variables"]:
+        # A relative name could then be another session's transcript, and a
+        # setter this guard does not track (`printf -v HOME`, `read HOME`)
+        # can move `~` the same way.
         ctx["transcript"] = None
     worst = None
     for seg in segs:
@@ -1060,8 +1062,16 @@ def _short_cluster(arg):
 # matches paths alone; any other (`--git-dir`, `--work-tree`,
 # `--icase-pathspecs`, `--glob-pathspecs`...) makes a named file unknowable.
 GIT_PATH_NEUTRAL = ("--no-pager", "-P", "--no-optional-locks", "--no-replace-objects")
-# The environment that moves git's tree or changes how it reads a pathspec.
-GIT_PATH_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")
+# The hook's own variables that point git at another tree or index.
+GIT_TREE_ENV = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+)
 
 
 def _env_moves_git(env):
@@ -1069,7 +1079,7 @@ def _env_moves_git(env):
     how it matches a pathspec, or sets any core.* config."""
     for key, value in env.items():
         value = str(value).lower()
-        if key in ("GIT_DIR", "GIT_WORK_TREE") or key.endswith("_PATHSPECS"):
+        if key in GIT_TREE_ENV or key.endswith("_PATHSPECS"):
             return True
         if key == "GIT_CONFIG_PARAMETERS" and "core." in value:
             return True
@@ -1096,10 +1106,10 @@ def _git_dir(seg, ctx):
     names = set(seg.env) | ctx.get("line_env", set())
     if (
         ctx.get("moved")
-        or any(
-            key in GIT_PATH_ENV or key.endswith("_PATHSPECS") or key.startswith("GIT_CONFIG")
-            for key in names
-        )
+        # Any git variable the line sets: GIT_INDEX_FILE, GIT_COMMON_DIR,
+        # GIT_OBJECT_DIRECTORY and others change what git reads, so the
+        # guard's own query would not see what the command sees.
+        or any(key.startswith("GIT_") or key.endswith("_PATHSPECS") for key in names)
         or _env_moves_git(ctx["env"])
     ):
         return None

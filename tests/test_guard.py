@@ -172,7 +172,8 @@ class NamedFiles(unittest.TestCase):
         (self.project / "kept" / "x.txt").write_text("")
         (self.project / "untracked.txt").write_text("")
         # One repository holding both, as git restores what it tracks.
-        git = ["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t"]
+        email = "user.email=test@users.noreply.github.com"
+        git = ["git", "-C", str(self.root), "-c", "user.name=t", "-c", email]
         subprocess.run([*git, "init", "-q"], check=True)
         subprocess.run([*git, "add", "home", "project"], check=True)
         subprocess.run([*git, "reset", "-q", "--", "project/untracked.txt"], check=True)
@@ -213,6 +214,12 @@ class NamedFiles(unittest.TestCase):
     def test_variables_that_move_git_ask(self):
         self.assertEqual("ask", self.decide("export GIT_ICASE_PATHSPECS=1; git restore a.txt"))
         self.assertEqual("ask", self.decide("GIT_CONFIG_COUNT=1 git restore a.txt"))
+        # Another index may track a.txt/x while the usual one tracks a.txt.
+        self.assertEqual("none", self.decide("git restore -- a.txt"))
+        self.assertEqual("ask", self.decide("GIT_INDEX_FILE=/tmp/i git restore -- a.txt"))
+        self.assertEqual("ask", self.decide("export GIT_INDEX_FILE=/tmp/i; git restore a.txt"))
+        self.assertEqual("ask", self.decide("git restore a.txt", GIT_INDEX_FILE="/tmp/i"))
+        self.assertEqual("ask", self.decide("GIT_COMMON_DIR=/r git restore a.txt"))
         self.assertEqual("ask", self.decide("git restore a.txt", GIT_WORK_TREE="/r"))
         self.assertEqual("ask", self.decide("git restore a.txt", GIT_LITERAL_PATHSPECS="1"))
         self.assertEqual("ask", self.decide("git restore a.txt", GIT_CONFIG_KEY_0="core.worktree"))

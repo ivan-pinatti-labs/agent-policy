@@ -254,6 +254,19 @@ expect = "deny"
 command = "export HOME=/work/other; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
 transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
 expect = "deny"
+# So does a setter the guard does not track.
+[[case]]
+command = "printf -v HOME %s /work/other; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "read HOME < h; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "read -r x < f; cat /home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
 # A `<` redirect exempts the transcript only for a transcript reader.
 [[case]]
 command = "rg --pre rm x < /home/user/.claude/projects/-work-project/0123-abcd.jsonl"
