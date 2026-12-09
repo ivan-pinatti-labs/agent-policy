@@ -263,6 +263,27 @@ expect = "deny"
 command = "read HOME < h; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
 transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
 expect = "deny"
+# A nameref sets the variable it names through another name.
+[[case]]
+command = "declare -n H=HOME; H=/work/other; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "local -rn H=HOME; H=/work/other; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+# A plain declaration beside the read changes nothing.
+[[case]]
+command = "declare -r X=1; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "none"
+# Nor is a note written after such a setter known to be one.
+[[case]]
+command = "printf -v HOME %s /work/protected; echo x > ~/.claude/projects/p/memory/note.md"
+expect = "deny"
+[[case]]
+command = "declare -n H=HOME; H=/work/protected; echo x > ~/.claude/projects/p/memory/note.md"
+expect = "deny"
 [[case]]
 command = "read -r x < f; cat /home/user/.claude/projects/-work-project/0123-abcd.jsonl"
 transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"

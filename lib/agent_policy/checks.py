@@ -119,6 +119,16 @@ def for_mode(finding, mode):
 
 
 LINE_EXPORTERS = {"export", "declare", "typeset", "readonly", "local"}
+NAMEREF_DECLARERS = {"declare", "typeset", "local"}
+
+
+def _declares_nameref(seg):
+    """Whether a declaration gives a name the nameref attribute (`-n`, alone
+    or in a cluster such as `-rn`)."""
+    return seg.name in NAMEREF_DECLARERS and any(
+        word.startswith("-") and not word.startswith("--") and "n" in word[1:]
+        for word in seg.words[1:]
+    )
 
 
 def evaluate(
@@ -156,10 +166,13 @@ def evaluate(
     ctx["moved"] = any(seg.name in DIR_CHANGERS or seg.wrapped for seg in segs)
     # A command that sets variables by a means this guard does not track
     # (set -a, printf -v, read, eval, source...).
+    # A nameref (`declare -n H=HOME`) makes a later `H=...` set the variable
+    # it names, which this guard does not follow either.
     ctx["sets_variables"] = any(
-        seg.name in SETTERS or seg.name in ANYTHING_SETTERS or seg.name == "set"
+        _declares_nameref(seg)
+        if seg.name in LINE_EXPORTERS
+        else seg.name in SETTERS or seg.name in ANYTHING_SETTERS or seg.name == "set"
         for seg in segs
-        if seg.name not in LINE_EXPORTERS
     )
     # Variable names any command on the line assigns or exports, which a later
     # command on it may inherit.
@@ -172,10 +185,12 @@ def evaluate(
     # A line that sets HOME moves `~` for the shell but not for this guard,
     # which reads it with the hook's HOME, so it is no better than a cd.
     ctx["moved"] = ctx["moved"] or "HOME" in ctx["line_env"]
-    if ctx["moved"] or ctx["sets_variables"]:
-        # A relative name could then be another session's transcript, and a
-        # setter this guard does not track (`printf -v HOME`, `read HOME`)
-        # can move `~` the same way.
+    # A setter this guard does not track (`printf -v HOME`, `read HOME`, a
+    # nameref) can move `~` the same way, so neither where a relative name
+    # nor where `~` points is known.
+    ctx["home_unknown"] = ctx["moved"] or ctx["sets_variables"]
+    if ctx["home_unknown"]:
+        # A path could then be another session's transcript.
         ctx["transcript"] = None
     worst = None
     for seg in segs:
@@ -993,8 +1008,9 @@ NOTE_WRITERS = {"tee", "dd", "truncate", "yq", "jq"}
 
 def _write_finding(path, ctx, note=False):
     # After a `cd`, a relative name read against the hook's cwd may be a
-    # memory note there and a file anywhere else in fact.
-    note = note and not ctx.get("moved")
+    # memory note there and a file anywhere else in fact, and after a setter
+    # the guard does not track, so may a path under `~`.
+    note = note and not ctx.get("home_unknown")
     cred = containers.credential_target(path, ctx["home"], writing=note)
     if cred:
         return Finding("critical", f"overwrites {cred}, which holds credentials")
