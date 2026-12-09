@@ -134,11 +134,35 @@ def tool_output(rel):
     return len(parts) >= 5 and parts[1] == "projects" and parts[4] == "tool-results"
 
 
-def credential_target(path, home, reading=False):
+def session_transcript(rel):
+    """Whether `rel` (relative to $HOME, in a Claude Code profile folder) has
+    the shape of a session transcript, projects/<project>/<session>.jsonl."""
+    parts = rel.split(os.sep)
+    return len(parts) == 4 and parts[1] == "projects" and parts[3].endswith(".jsonl")
+
+
+def _exempt(path, rel, reading, writing, transcript):
+    """Whether a file under a Claude Code profile folder may be read or
+    written although the folder holds the login (docs/POLICY.md). A folder is
+    never exempt: a recursive read that follows links (`grep -R`, `rg -L`,
+    `zip -r`) could walk out of it to a credential."""
+    if os.path.isdir(path):
+        return False
+    if reading and (tool_output(rel) or memory_note(rel)):
+        return True
+    # The current session's own transcript, and only that file: the hook is
+    # told its path, so another session's transcript stays refused (#191).
+    if reading and transcript and session_transcript(rel):
+        return path == os.path.realpath(transcript)
+    # A memory note, written by a shell as the Edit tool already writes it.
+    return writing and memory_note(rel) and rel.endswith(".md")
+
+
+def credential_target(path, home, reading=False, writing=False, transcript=None):
     """The credential location `path` (absolute) reads or writes, or None.
-    With `reading`, a read of a Claude Code tool output file or memory note
-    is not one. A folder is never exempt: a recursive read that follows links
-    (`grep -R`, `rg -L`, `zip -r`) could walk out of it to a credential."""
+    With `reading`, a read of a Claude Code tool output file or memory note,
+    or of `transcript` (the current session's own), is not one; with
+    `writing`, a write of a memory note is not one."""
     for rel in CREDENTIAL_DIRS:
         full = os.path.join(home, rel)
         if under(path, full) or under(full, path):
@@ -146,8 +170,8 @@ def credential_target(path, home, reading=False):
     if under(path, home) and path != home:
         rel = os.path.relpath(path, home)
         top = rel.split(os.sep, 1)[0]
-        if any(top.startswith(p) for p in CREDENTIAL_PREFIXES) and not (
-            reading and (tool_output(rel) or memory_note(rel)) and not os.path.isdir(path)
+        if any(top.startswith(p) for p in CREDENTIAL_PREFIXES) and not _exempt(
+            path, rel, reading, writing, transcript
         ):
             return f"~/{top}"
     for rel in CREDENTIAL_FILES:
@@ -275,6 +299,27 @@ def run_findings(args, cwd, home, protected=()):
         if finding:
             found.append(finding)
     return found
+
+
+def git_tracks_only(workdir, path, source=None, timeout=5):
+    """Whether git matches `path` to exactly that one tracked file, in the
+    index or, with `source`, in that tree. A file in the working tree can
+    still be a folder in git (a tracked folder replaced by a file), and git
+    restores what it tracks. Any failure is no."""
+    listing = (
+        ["ls-files", "-z"] if source is None else ["ls-tree", "-r", "-z", "--name-only", source]
+    )
+    try:
+        proc = subprocess.run(
+            ["git", "-C", workdir, *listing, "--", path],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0 and set(proc.stdout.split("\0")) - {""} == {path}
 
 
 def inspect(engine, kind, target, timeout=5):

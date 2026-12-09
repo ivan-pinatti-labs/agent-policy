@@ -48,6 +48,7 @@ class GuardCases(unittest.TestCase):
                     env=ENV,
                     inspector=fake_inspect,
                     mode=case.get("mode", "hardened"),
+                    transcript=case.get("transcript"),
                 )
                 got = finding.decision if finding else "none"
                 self.assertEqual(case["expect"], got, finding.reason if finding else "no finding")
@@ -147,6 +148,183 @@ class Symlinks(unittest.TestCase):
         self.assertEqual("none", self.decide("cat notes.md"))
 
 
+class NamedFiles(unittest.TestCase):
+    """A checkout or restore passes for named files, never for a folder (#189)."""
+
+    def setUp(self):
+        import tempfile
+
+        self.root = Path(tempfile.mkdtemp())
+        self.home = self.root / "home"
+        self.project = self.root / "project"
+        (self.project / "docs").mkdir(parents=True)
+        (self.project / "sub" / "inner").mkdir(parents=True)
+        (self.project / "sub" / "b.txt").write_text("")
+        (self.project / "a.txt").write_text("")
+        (self.project / "c.txt").write_text("")
+        (self.home / ".ssh").mkdir(parents=True)
+        (self.home / ".ssh" / "id_ed25519").write_text("secret")
+        (self.home / ".bashrc").write_text("")
+        (self.home / "live").mkdir()
+        (self.home / "live" / "config.yaml").write_text("")
+        (self.project / "docs" / "readme.md").write_text("")
+        (self.project / "kept").mkdir()
+        (self.project / "kept" / "x.txt").write_text("")
+        (self.project / "untracked.txt").write_text("")
+        # One repository holding both, as git restores what it tracks.
+        email = "user.email=test@users.noreply.github.com"
+        git = ["git", "-C", str(self.root), "-c", "user.name=t", "-c", email]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "home", "project"], check=True)
+        subprocess.run([*git, "reset", "-q", "--", "project/untracked.txt"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "x"], check=True)
+        # A tracked folder replaced by a file in the working tree.
+        (self.project / "kept" / "x.txt").unlink()
+        (self.project / "kept").rmdir()
+        (self.project / "kept").write_text("")
+        self.env = {
+            "HOME": str(self.home),
+            "AGENT_POLICY_PROTECTED": str(self.home / "live"),
+            "XDG_CONFIG_HOME": "/nonexistent",
+        }
+
+    def tearDown(self):
+        import shutil
+
+        shutil.rmtree(self.root)
+
+    def decide(self, command, mode="hardened", **env):
+        finding = evaluate(
+            command,
+            str(self.project),
+            env=dict(self.env, **env),
+            inspector=fake_inspect,
+            mode=mode,
+        )
+        return finding.decision if finding else "none"
+
+    def test_ours_and_theirs_in_short(self):
+        self.assertEqual("none", self.decide("git checkout -2 a.txt"))
+        self.assertEqual("ask", self.decide("git checkout -3 docs"))
+
+    def test_an_expansion_before_git_asks(self):
+        self.assertEqual("ask", self.decide("git restore --source $REF a.txt"))
+        self.assertEqual("ask", self.decide("git checkout -- `echo a.txt`"))
+
+    def test_variables_that_move_git_ask(self):
+        self.assertEqual("ask", self.decide("export GIT_ICASE_PATHSPECS=1; git restore a.txt"))
+        self.assertEqual("ask", self.decide("GIT_CONFIG_COUNT=1 git restore a.txt"))
+        # Another index may track a.txt/x while the usual one tracks a.txt.
+        self.assertEqual("none", self.decide("git restore -- a.txt"))
+        self.assertEqual("ask", self.decide("GIT_INDEX_FILE=/tmp/i git restore -- a.txt"))
+        self.assertEqual("ask", self.decide("export GIT_INDEX_FILE=/tmp/i; git restore a.txt"))
+        self.assertEqual("ask", self.decide("git restore a.txt", GIT_INDEX_FILE="/tmp/i"))
+        self.assertEqual("ask", self.decide("GIT_COMMON_DIR=/r git restore a.txt"))
+        self.assertEqual("ask", self.decide("git restore a.txt", GIT_WORK_TREE="/r"))
+        self.assertEqual("ask", self.decide("git restore a.txt", GIT_LITERAL_PATHSPECS="1"))
+        self.assertEqual("ask", self.decide("git restore a.txt", GIT_CONFIG_KEY_0="core.worktree"))
+        self.assertEqual(
+            "ask",
+            self.decide("git restore a.txt", GIT_CONFIG_PARAMETERS="'core.worktree'='/r'"),
+        )
+
+    def test_a_workbench_environment_moves_nothing(self):
+        self.assertEqual(
+            "none",
+            self.decide(
+                "git restore a.txt",
+                GIT_CONFIG_COUNT="1",
+                GIT_CONFIG_KEY_0="safe.directory",
+                GIT_CONFIG_PARAMETERS="'http.proxy'='http://proxy:3128'",
+                GIT_AUTHOR_NAME="x",
+            ),
+        )
+
+    def test_existing_files_pass_in_every_mode(self):
+        for mode in ("hardened", "supervised", "unattended"):
+            with self.subTest(mode=mode):
+                self.assertEqual("none", self.decide("git checkout -- a.txt c.txt", mode))
+                self.assertEqual("none", self.decide("git checkout --theirs a.txt", mode))
+                self.assertEqual("none", self.decide("git checkout -q --ours -- a.txt", mode))
+                self.assertEqual("none", self.decide("git restore a.txt", mode))
+                self.assertEqual("none", self.decide("git restore -s HEAD -- a.txt", mode))
+                self.assertEqual("none", self.decide("git restore --source=HEAD -W a.txt", mode))
+                self.assertEqual("none", self.decide("git --no-pager restore a.txt", mode))
+                self.assertEqual("none", self.decide("git -P restore a.txt", mode))
+
+    def test_round_three_bypasses_ask(self):
+        # Any -c: it could set core.worktree or include a file that does.
+        self.assertEqual("ask", self.decide("git -c color.ui=never restore a.txt"))
+        self.assertEqual("ask", self.decide("git -c include.path=/tmp/w restore a.txt"))
+        # A brace the shell expands before git sees the source.
+        self.assertEqual("ask", self.decide("git restore --source {HEAD,.} a.txt"))
+        self.assertEqual("ask", self.decide("git restore -S {--worktree,.}"))
+        # A wrapper that can change directory.
+        self.assertEqual("ask", self.decide("env -C /other git restore a.txt"))
+        # NAME+= exports NAME.
+        self.assertEqual("ask", self.decide("export GIT_WORK_TREE+=/r; git restore a.txt"))
+
+    def test_self_review_bypasses_ask(self):
+        # A glob in the source value can split into a ref and a folder.
+        self.assertEqual("ask", self.decide("git restore --source HEAD* a.txt"))
+        # git normalizes `..` lexically, a realpath follows links first.
+        self.assertEqual("ask", self.decide("git restore docs/../a.txt"))
+        # Variables set by means the guard does not track.
+        self.assertEqual("ask", self.decide("printf -v GIT_WORK_TREE %s /o; git restore a.txt"))
+        self.assertEqual("ask", self.decide("set -a; git restore a.txt"))
+
+    def test_a_link_asks(self):
+        (self.project / "link.txt").symlink_to(self.project / "a.txt")
+        self.assertEqual("ask", self.decide("git checkout -- link.txt"))
+
+    def test_a_folder_or_a_missing_path_asks(self):
+        self.assertEqual("ask", self.decide("git checkout -- docs"))
+        self.assertEqual("ask", self.decide("git restore --source main docs"))
+        self.assertEqual("ask", self.decide("git checkout -- a.txt docs"))
+        # Deleted from the working tree: git could match it as a folder.
+        self.assertEqual("ask", self.decide("git checkout -- gone"))
+
+    def test_a_checkout_from_a_ref_asks(self):
+        self.assertEqual("ask", self.decide("git checkout HEAD -- a.txt"))
+
+    def test_the_folder_git_dash_c_names(self):
+        self.assertEqual("ask", self.decide("git -C sub checkout -- inner"))
+        self.assertEqual("none", self.decide("git -C sub checkout -- b.txt"))
+        self.assertEqual("ask", self.decide("git -C sub checkout -- a.txt"))
+
+    def test_a_named_file_is_judged_as_a_write(self):
+        self.assertEqual("deny", self.decide(f"git -C {self.home} restore .bashrc"))
+        self.assertEqual("deny", self.decide(f"git -C {self.home}/.ssh restore id_ed25519"))
+        self.assertEqual("deny", self.decide(f"git -C {self.home}/live restore config.yaml"))
+
+    def test_only_what_git_tracks_as_that_one_file(self):
+        # A tracked folder replaced by a file: git would recreate the folder.
+        self.assertEqual("ask", self.decide("git restore kept"))
+        self.assertEqual("ask", self.decide("git checkout -- kept"))
+        self.assertEqual("ask", self.decide("git restore --source HEAD kept"))
+        # A file git does not track at all.
+        self.assertEqual("ask", self.decide("git restore untracked.txt"))
+        # A source tree is read for the file, and a source that is no ref asks.
+        self.assertEqual("none", self.decide("git restore --source HEAD a.txt"))
+        self.assertEqual("ask", self.decide("git restore --source no-such-ref a.txt"))
+        self.assertEqual("ask", self.decide("git restore --source=-x a.txt"))
+        self.assertEqual("ask", self.decide("git restore a.txt --source"))
+
+    def test_patch_and_short_ours_forms_ask(self):
+        self.assertEqual("ask", self.decide("git checkout -p a.txt"))
+        self.assertEqual("ask", self.decide("git checkout --patch a.txt"))
+        self.assertEqual("ask", self.decide("git checkout -q2 a.txt"))
+        self.assertEqual("none", self.decide("git checkout main"))
+
+    def test_git_that_cannot_run_asks(self):
+        from unittest import mock
+
+        from agent_policy import containers
+
+        with mock.patch.object(containers.subprocess, "run", side_effect=OSError("no git")):
+            self.assertEqual("ask", self.decide("git restore a.txt"))
+
+
 class HookProtocol(unittest.TestCase):
     """The hook's stdout, as each agent reads it."""
 
@@ -164,7 +342,7 @@ class HookProtocol(unittest.TestCase):
 
         shutil.rmtree(cls.tmp)
 
-    def run_hook(self, agent, command, mode="default", extra=()):
+    def run_hook(self, agent, command, mode="default", extra=(), transcript=None):
         payload = {
             "tool_name": "Bash",
             "tool_input": {"command": command},
@@ -172,6 +350,8 @@ class HookProtocol(unittest.TestCase):
             "session_id": "test",
             "permission_mode": mode,
         }
+        if transcript:
+            payload["transcript_path"] = transcript
         env = dict(os.environ, **ENV)
         guard = [sys.executable, str(ROOT / "hooks" / "guard")]
         proc = subprocess.run(
@@ -186,6 +366,12 @@ class HookProtocol(unittest.TestCase):
 
     def test_silent_when_nothing_found(self):
         self.assertIsNone(self.run_hook("claude", "git status"))
+
+    def test_the_payload_names_the_readable_transcript(self):
+        own = f"{ENV['HOME']}/.claude/projects/-work-project/0123-abcd.jsonl"
+        self.assertIsNone(self.run_hook("claude", f"grep -c x {own}", transcript=own))
+        out = self.run_hook("claude", f"grep -c x {own}")
+        self.assertEqual("deny", out["permissionDecision"])
 
     def test_allows_what_only_the_guard_can_read(self):
         out = self.run_hook("claude", "git -C /work/other status")

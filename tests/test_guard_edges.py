@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -19,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
 
 from agent_policy import containers
-from agent_policy.checks import evaluate
+from agent_policy.checks import _expansion_sets, evaluate
 from agent_policy.shell import ParseError, segments
 
 
@@ -39,6 +40,21 @@ class WithoutProtectedPaths(unittest.TestCase):
     def test_targeted_and_all(self):
         self.assertEqual("none", self.decide("podman stop --all"))
         self.assertEqual("none", self.decide("podman stop web"))
+
+
+class ExpansionSetterScan(unittest.TestCase):
+    """The search for an assigning expansion stays linear on a long line:
+    a pattern that read the rest of the line again from every `${` took
+    seconds on tens of thousands of plain references."""
+
+    def test_many_plain_references_are_quick(self):
+        line = "echo " + "${X} " * 40000
+        start = time.monotonic()
+        self.assertFalse(_expansion_sets(line))
+        self.assertFalse(_expansion_sets("[[ " * 40000))
+        self.assertLess(time.monotonic() - start, 1)
+        self.assertTrue(_expansion_sets(line + "${Y:=1}"))
+        self.assertTrue(_expansion_sets("[[ " * 40000 + "1 -eq 1 ]]"))
 
 
 class ReservedWords(unittest.TestCase):

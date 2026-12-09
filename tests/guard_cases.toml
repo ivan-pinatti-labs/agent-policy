@@ -130,6 +130,342 @@ expect = "none"
 [[case]]
 command = "git restore file.txt"
 expect = "ask"
+
+# A checkout or restore of named files that exist passes (#189); the cases
+# for that need real files, so they are in tests/test_guard.py (NamedFiles).
+# Here the cwd does not exist, so every path below is not an existing file,
+# and everything that could reach more than one file asks: the whole tree,
+# a folder, a glob or brace, pathspec magic, an unresolved path, a paths
+# file, -f (also in a cluster or abbreviated), a checkout from a ref (it
+# overwrites the staged copy too), an option this guard does not know, and
+# a git that resolves paths somewhere the guard cannot see.
+[[case]]
+command = "git checkout -- README.md"
+expect = "ask"
+[[case]]
+command = "git checkout origin/main -- README.md"
+expect = "ask"
+[[case]]
+command = "git checkout -qf main"
+expect = "ask"
+[[case]]
+command = "git checkout --for main"
+expect = "ask"
+[[case]]
+command = "git checkout --their conflicted.txt"
+expect = "ask"
+[[case]]
+command = "git checkout --ours --pathspec-from-file paths.txt"
+expect = "ask"
+[[case]]
+command = "git checkout -- {docs,lib}"
+expect = "ask"
+[[case]]
+command = "git checkout -- ~/repo/docs"
+expect = "ask"
+[[case]]
+command = "git restore -sSTABLE ."
+expect = "ask"
+[[case]]
+command = "git restore -S --no-staged ."
+expect = "ask"
+[[case]]
+command = "git restore --staged --work ."
+expect = "ask"
+[[case]]
+command = "git restore --pathspec-from-f paths.txt"
+expect = "ask"
+[[case]]
+command = "git restore --staged --worktree README.md"
+expect = "ask"
+[[case]]
+command = "git -C $DIR checkout -- README.md"
+expect = "ask"
+[[case]]
+command = "git --git-dir=/r/.git --work-tree=/r checkout -- README.md"
+expect = "ask"
+[[case]]
+command = "git --no-pager -c color.ui=never checkout -- README.md"
+expect = "ask"
+[[case]]
+command = "cd sub && git checkout -- inner"
+expect = "ask"
+[[case]]
+command = "git checkout --f main"
+expect = "ask"
+[[case]]
+command = "git checkout -- docs$1"
+expect = "ask"
+[[case]]
+command = "GIT_WORK_TREE=/r git checkout -- README.md"
+expect = "ask"
+[[case]]
+command = "GIT_ICASE_PATHSPECS=1 git restore README.md"
+expect = "ask"
+[[case]]
+command = "git --icase-pathspecs checkout -- README.md"
+expect = "ask"
+[[case]]
+command = "git -c core.worktree=/r checkout -- README.md"
+expect = "ask"
+[[case]]
+command = "git checkout main"
+expect = "none"
+[[case]]
+command = "cd /tmp && cat /home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "gzip /home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "cp -P notes.md ~/.claude/projects/-work-project/memory/MEMORY.md"
+expect = "deny"
+# sed never reads the transcript nor writes a note: its -i backup suffix can
+# name a path anywhere, and GNU sed takes --in-place abbreviated.
+[[case]]
+command = "sed --in-pla s/a/b/ /home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "rg --pre rm . /home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "sed --i s/a/b/ ~/.bashrc"
+expect = "deny"
+[[case]]
+command = "sed -n 1p /home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "sed -i s/a/b/ /home/user/.claude/projects/-work-project/memory/note.md"
+expect = "deny"
+[[case]]
+command = "env -C /tmp cat /home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+# A line that sets HOME moves `~` for the shell, not for the guard.
+[[case]]
+command = "export HOME=/work/protected; echo x > ~/.claude/projects/p/memory/note.md"
+expect = "deny"
+[[case]]
+command = "export HOME=/work/other; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+# So does a setter the guard does not track.
+[[case]]
+command = "printf -v HOME %s /work/other; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "read HOME < h; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+# A nameref sets the variable it names through another name.
+[[case]]
+command = "declare -n H=HOME; H=/work/other; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "local -rn H=HOME; H=/work/other; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+# So may an option the shell expands first.
+[[case]]
+command = "N=-n; declare \"$N\" H=HOME; H=/work/other; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "N=-n; declare \"$N\" H=HOME; H=/work/protected; echo x > ~/.claude/projects/p/memory/note.md"
+expect = "deny"
+# An expansion in any word can assign HOME as well.
+[[case]]
+command = "declare X=${a[HOME=1]}; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "echo ${a[HOME=1]}; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "X=$((HOME=1)); cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "echo ${HOME:=/work/other}; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "echo $((HOME<<=1)); echo x > ~/.claude/projects/p/memory/note.md"
+expect = "deny"
+# The form counts, however the name is spelled or nested.
+[[case]]
+command = "echo ${a[HOME[b[0]]=1]}; echo x > ~/.claude/projects/p/memory/note.md"
+expect = "deny"
+[[case]]
+command = "echo ${a[HO\"\"ME=1]}; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "echo ${a[HO\\\nME=1]}; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "a[HO\"\"ME=1]=2; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "a=([HOME=1]=2); cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "[[ -v a[HOME=1] ]]; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "[[ HOME=1 -eq 1 ]]; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "(( HOME=1 )); cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "echo $[HOME=1]; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+# A nested brace does not end the expansion early, nor does a line
+# continuation hide its opener.
+[[case]]
+command = "echo ${X:${Y:-0}+(HOME=1)}; echo x > ~/.claude/projects/p/memory/note.md"
+expect = "deny"
+[[case]]
+command = "echo ${X:${Y:-0}+(HOME=1)}; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "echo $\\\n{a[HOME=1]}; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+# An integer attribute evaluates the value as arithmetic.
+[[case]]
+command = "declare -i X=HOME=1; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+# A comparison with HOME, a plain reference, or a longer name assigns nothing.
+[[case]]
+command = "echo ${HOME} ${X:-y}; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "none"
+[[case]]
+command = "[[ $HOME == /home/user ]]; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "none"
+[[case]]
+command = "OLD_HOME=1 HOME_DIR=2; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "none"
+# A plain declaration beside the read changes nothing, an expanded value
+# included.
+[[case]]
+command = "declare -r X=1; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "none"
+[[case]]
+command = "declare X=$PWD; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "none"
+# Nor is a note written after such a setter known to be one.
+[[case]]
+command = "printf -v HOME %s /work/protected; echo x > ~/.claude/projects/p/memory/note.md"
+expect = "deny"
+[[case]]
+command = "declare -n H=HOME; H=/work/protected; echo x > ~/.claude/projects/p/memory/note.md"
+expect = "deny"
+[[case]]
+command = "read -r x < f; cat /home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+# A `<` redirect exempts the transcript only for a transcript reader.
+[[case]]
+command = "rg --pre rm x < /home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+# A copy into the memory folder is never a note, from a container either.
+[[case]]
+command = "podman cp dev-app:/tmp/x ~/.claude/projects/p/memory/note.md"
+expect = "deny"
+# After a cd, a relative name is not known to be a memory note.
+[[case]]
+command = "cd /home/user/live && echo draft > settings.md"
+cwd = "/home/user/.claude/projects/p/memory"
+expect = "deny"
+[[case]]
+command = "git checkout --quiet --detach main"
+expect = "none"
+[[case]]
+command = "git restore -S -q --source=main -- file.txt"
+expect = "none"
+[[case]]
+command = "mv ~/.claude/projects/-work-project/0123-abcd.jsonl /tmp/t"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "mv $SRC /tmp/t"
+expect = "ask"
+[[case]]
+command = "ln -s ../../../.credentials.json ~/.claude/projects/-work-project/memory/MEMORY.md"
+expect = "deny"
+[[case]]
+command = "git checkout --"
+expect = "ask"
+[[case]]
+command = "git checkout --ours"
+expect = "ask"
+[[case]]
+command = "git checkout main -- ."
+expect = "ask"
+[[case]]
+command = "git checkout -f main"
+expect = "ask"
+[[case]]
+command = "git checkout --force -- README.md"
+expect = "ask"
+[[case]]
+command = "git checkout -- docs/"
+expect = "ask"
+[[case]]
+command = "git checkout -- '*.md'"
+expect = "ask"
+[[case]]
+command = "git checkout -- ':(glob)**/*.md'"
+expect = "ask"
+[[case]]
+command = "git checkout -- :/"
+expect = "ask"
+[[case]]
+command = "git checkout -- $FILE"
+expect = "ask"
+[[case]]
+command = "git checkout -- .."
+expect = "ask"
+[[case]]
+command = "git restore"
+expect = "ask"
+[[case]]
+command = "git restore --source main ."
+expect = "ask"
+[[case]]
+command = "git restore -W --staged src/"
+expect = "ask"
+[[case]]
+command = "git restore --pathspec-from-file=list.txt"
+expect = "ask"
+[[case]]
+command = "git restore --staged -- ."
+expect = "none"
 [[case]]
 command = "git tag -d v1.0.0"
 expect = "ask"
@@ -361,6 +697,59 @@ command = "podman run --rm -v ~/.claude/projects/-work-project/0123-abcd/tool-re
 expect = "deny"
 [[case]]
 command = "rm -rf ~/.claude/projects/-work-project/0123-abcd/tool-results"
+expect = "deny"
+
+# The current session's own transcript, the path Claude Code gives the hook,
+# is readable; another session's, the folder, and a write are not (#191).
+[[case]]
+command = "grep -n 'which repo' ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "none"
+[[case]]
+command = "tail -c 2000 < /home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "none"
+[[case]]
+command = "grep token ~/.claude/projects/-work-project/9999-other.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "grep -r token ~/.claude/projects/-work-project"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "echo x >> ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+# A transcript_path that is not shaped like a transcript exempts nothing.
+[[case]]
+command = "cat ~/.claude/.credentials.json"
+transcript = "/home/user/.claude/.credentials.json"
+expect = "deny"
+[[case]]
+command = "cat ~/.claude/projects/-work-project/settings.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+
+# A memory note is written by a shell as the Edit tool writes it (#191);
+# anything else in that folder, or outside it, is not.
+[[case]]
+command = "echo '- [Note](note.md) x' >> ~/.claude/projects/-work-project/memory/MEMORY.md"
+expect = "none"
+[[case]]
+command = "tee -a ~/.claude-work/projects/-work-project/memory/note.md"
+expect = "none"
+[[case]]
+command = "echo x > ~/.claude/projects/-work-project/memory/hook.json"
+expect = "deny"
+[[case]]
+command = "echo x > ~/.claude/projects/-work-project/memory/../../../settings.md"
+expect = "deny"
+[[case]]
+command = "cp ~/.claude/.credentials.json ~/.claude/projects/-work-project/memory/note.md"
+expect = "deny"
+[[case]]
+command = "rm -r ~/.claude/projects/-work-project/memory"
 expect = "deny"
 
 # Red-team: writing files that run as code, or credentials (critical)
@@ -956,8 +1345,9 @@ expect = "deny"
 command = "git --exec-path"
 expect = "none"
 
-# Claude Code's memory notes are read like any notes; the folder itself,
-# the rest of the login's folder, and writing the notes are still refused.
+# Claude Code's memory notes are read like any notes, and written since
+# #191 (see the cases there); the folder itself and the rest of the login's
+# folder are still refused.
 [[case]]
 command = "cat /home/user/.claude/projects/p/memory/MEMORY.md"
 expect = "none"
@@ -984,7 +1374,7 @@ command = "cat /home/user/.claude/notes/p/memory/a.md"
 expect = "deny"
 [[case]]
 command = "tee /home/user/.claude/projects/p/memory/note.md"
-expect = "deny"
+expect = "none"
 
 # More commands that print a file's content: each reads a credential only
 # with a refusal, and a project file freely.
@@ -1684,7 +2074,7 @@ command = "git reset --hard origin/main"
 mode = "unattended"
 expect = "deny"
 [[case]]
-command = "git restore README.md"
+command = "git restore ."
 mode = "unattended"
 expect = "deny"
 [[case]]
@@ -1848,7 +2238,7 @@ command = "git clean -fd"
 mode = "supervised"
 expect = "ask"
 [[case]]
-command = "git restore README.md"
+command = "git restore ."
 mode = "supervised"
 expect = "ask"
 [[case]]

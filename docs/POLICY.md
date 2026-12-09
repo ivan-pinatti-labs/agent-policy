@@ -142,8 +142,9 @@ only the session's own L2 engine. Without such an environment, run
 hardened.
 
 Everything else that asks under hardened is denied unattended, among it:
-discarding work (`git reset --hard`, `restore`, `clean`, a checkout over
-changes), `git worktree remove --force`, deleting or moving a tag, pushing
+discarding work (`git reset --hard`, `clean`, a `restore` or a checkout of
+the whole tree, a folder or a glob), `git worktree remove --force`, deleting
+or moving a tag, pushing
 straight to `main`, `find -exec` and `-delete`, a request body sent with
 `curl` or `wget`, privileged containers, a GraphQL query read from a file,
 `gh api` PUT and DELETE, repository settings, secrets and gists, and a
@@ -251,7 +252,46 @@ A new tool gets its own file.
   itself is not: a recursive read that follows links (`grep -R`) could walk
   out of it. Writing, mounting or removing it is still critical. The same
   holds for Claude Code's memory notes, the files under
-  `~/.claude*/projects/<project>/memory/`: an agent reads its own back.
+  `~/.claude*/projects/<project>/memory/`: an agent reads its own back, and
+  may also write a `.md` note there from a shell, as its editor tool already
+  does, with a command that writes content (`tee`, a `>` redirect), never
+  one that can place a link (`cp`, `mv`, `ln`, a git checkout) nor `sed -i`,
+  whose backup suffix can name a path anywhere, and not on a line that
+  changes directory, sets `HOME` or sets a variable by a means the guard
+  does not track (listed below). One transcript is readable
+  too: the current session's own (`projects/<project>/<session>.jsonl`),
+  the exact path Claude Code passes the hook, with a command that leaves it
+  in place (`cat`, `grep`, `tail`, `jq`...), on a line that does not change
+  directory (`cd`, or a wrapper such as `env -C`), set `HOME`, or set a
+  variable by a means the guard does not track (`printf -v`, `read`,
+  `set -a`, a nameref such as `declare -n` or an integer `declare -i`, or
+  an expansion that can assign: arithmetic such as `$((...))`, an array
+  subscript, `${X:=v}`), so an agent can look up
+  what was said before its context was compacted. Another session's
+  transcript, the folder, any write and a command that compresses or moves
+  it stay critical, since a transcript can hold a secret a command printed.
+- **Discarding a named file (guard only):** `git checkout -- <file>`,
+  `git checkout --ours|--theirs <file>` and `git restore [--source <ref>]
+  <file>` pass when every path is an existing regular file that git tracks
+  as exactly that file (`git ls-files`, or `git ls-tree` for `--source`; a
+  tracked folder replaced by a file does not count), because they
+  overwrite the working copy and nothing else, as a redirect onto the file
+  (`git show <ref>:<file> > <file>`) would. Each file is then judged as that
+  redirect is: a credential, a startup file or a protected deployment is
+  still refused. Everything else asks at `high`: the whole tree, a folder,
+  a path missing from the working tree (git could match it as a folder), a
+  glob, brace or other expansion anywhere on the command, a `.` or `..`
+  component, a pathspec magic word, a variable set on the line by a means
+  the guard does not track (`set -a`, `printf -v`, `read`, `declare -n`,
+  an assigning expansion such as `$((...))` or an array subscript), a
+  checkout from a ref (it overwrites the staged copy too; use `git restore
+  --source`), `-f` and `-p` in any spelling, an option the guard does not know, a
+  link (git replaces the link, not its target), and a line that changes
+  directory or could point git at another tree or another way of matching
+  paths (a wrapper, `--git-dir`, `--work-tree`, any `-c`, any `GIT_*`
+  variable set on the line such as `GIT_WORK_TREE` or `GIT_INDEX_FILE`,
+  `--icase-pathspecs`). A repository's own `core.worktree` and hooks are
+  outside what the guard reads, as they are for every git command.
 
 ## Rule format
 

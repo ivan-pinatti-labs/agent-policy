@@ -24,7 +24,15 @@ import re
 from dataclasses import dataclass
 
 from . import containers
-from .shell import ParseError, lines, segments
+from .shell import (
+    ANYTHING_SETTERS,
+    CONTINUATION,
+    DIR_CHANGERS,
+    SETTERS,
+    ParseError,
+    lines,
+    segments,
+)
 
 # severity -> (decision, rank). Higher rank wins when several fire. Kept in
 # step with tools/render.py's SEVERITY map and docs/POLICY.md.
@@ -118,7 +126,63 @@ def for_mode(finding, mode):
     return finding
 
 
-def evaluate(command, cwd, env=None, inspector=containers.inspect, mode="hardened"):
+LINE_EXPORTERS = {"export", "declare", "typeset", "readonly", "local"}
+NAMEREF_DECLARERS = {"declare", "typeset", "local"}
+# Shell text that can assign a variable while it is expanded, in any word of
+# any command. The guard does not take these apart (a name can be spelled
+# with quotes, `HO""ME`, or nested, `a[HOME[b[0]]=1]`), so the form alone
+# counts:
+# - arithmetic: `$((...))`, `((...))`, the old `$[...]`;
+# - a subscript, which is arithmetic too: `${a[...]}`, `a[...]=v`,
+#   `([...]=v)`, `-v a[...]`;
+# - a default that assigns: `${X:=v}`, `${X=v}`, or an offset that is
+#   arithmetic, `${X:${Y:-0}+(HOME=1)}`. A `${` with any `=`, `[` or `(`
+#   after it on its line counts, since a nested `}` can end a match early;
+# - an arithmetic test inside `[[ ]]` (`-eq` and the like).
+# It is matched on the line as the shell joins it, line continuations
+# removed, so `$\<newline>{` is a `${`. The two forms that look past their
+# opener do so once, from the first opener, so a long line costs a single
+# pass rather than one per opener.
+EXPANSION_SETTER = re.compile(r"\(\(|\$\[|\]\+?=|-v\s+\S*\[")
+ARITHMETIC_TEST = re.compile(r"-(?:eq|ne|lt|le|gt|ge)\b")
+
+
+def _expansion_sets(text):
+    """Whether `text` holds an expansion that can assign a variable (see
+    EXPANSION_SETTER above), in time linear in its length."""
+    text = CONTINUATION.sub(r"\1", text)
+    if EXPANSION_SETTER.search(text):
+        return True
+    test = text.find("[[")
+    if test >= 0 and ARITHMETIC_TEST.search(text, test):
+        return True
+    for line in text.split("\n"):
+        opener = line.find("${")
+        if opener >= 0 and any(c in "[=(" for c in line[opener + 2 :]):
+            return True
+    return False
+
+
+def _declares_untracked(seg):
+    """Whether a declaration gives a name an attribute that makes a later
+    assignment set something the guard does not follow: a nameref (`-n`) or
+    an integer (`-i`, whose value is evaluated as arithmetic), alone or in a
+    cluster such as `-rn`. Or may: an option or name the shell expands first
+    (`declare "$N" H=HOME`) could be either. A value after `=` is only a
+    value."""
+    return seg.name in NAMEREF_DECLARERS and any(
+        _expands([word.split("=", 1)[0]])
+        or (word.startswith("-") and not word.startswith("--") and any(c in word[1:] for c in "ni"))
+        for word in seg.words[1:]
+    )
+
+
+def evaluate(
+    command, cwd, env=None, inspector=containers.inspect, mode="hardened", transcript=None
+):
+    """The worst finding on `command`, or None. `transcript` is the current
+    session's own transcript, as the hook payload names it: the one file of
+    its kind a command may read."""
     env = os.environ if env is None else env
     home = env.get("HOME", os.path.expanduser("~"))
     ctx = {
@@ -127,6 +191,7 @@ def evaluate(command, cwd, env=None, inspector=containers.inspect, mode="hardene
         "env": env,
         "inspect": inspector,
         "protected": containers.protected_paths(env),
+        "transcript": transcript if isinstance(transcript, str) and transcript else None,
     }
     unparsed = Finding(
         "high", "the command line could not be parsed, so it was not checked", "parse", "parse"
@@ -141,6 +206,39 @@ def evaluate(command, cwd, env=None, inspector=containers.inspect, mode="hardene
         if not partial:
             return for_mode(unparsed, mode)
         segs = _by_line(command, ctx["cwd"])
+    # The guard reads every path against the hook's cwd; a line that changes
+    # directory leaves it unable to say where a relative path points.
+    # A wrapper the parser peeled off (`env -C`, `sudo -D`) can change it too.
+    ctx["moved"] = any(seg.name in DIR_CHANGERS or seg.wrapped for seg in segs)
+    # A command that sets variables by a means this guard does not track
+    # (set -a, printf -v, read, eval, source...).
+    # A nameref (`declare -n H=HOME`) makes a later `H=...` set the variable
+    # it names, which this guard does not follow either; nor does it follow
+    # an expansion that assigns (`${a[HOME=1]}`, `$((HOME=1))`).
+    ctx["sets_variables"] = _expansion_sets(command) or any(
+        _declares_untracked(seg)
+        if seg.name in LINE_EXPORTERS
+        else seg.name in SETTERS or seg.name in ANYTHING_SETTERS or seg.name == "set"
+        for seg in segs
+    )
+    # Variable names any command on the line assigns or exports, which a later
+    # command on it may inherit.
+    ctx["line_env"] = {
+        # `NAME+=value` exports NAME too.
+        word.split("=", 1)[0].rstrip("+")
+        for seg in segs
+        for word in (list(seg.env) + (seg.words[1:] if seg.name in LINE_EXPORTERS else []))
+    }
+    # A line that sets HOME moves `~` for the shell but not for this guard,
+    # which reads it with the hook's HOME, so it is no better than a cd.
+    ctx["moved"] = ctx["moved"] or "HOME" in ctx["line_env"]
+    # A setter this guard does not track (`printf -v HOME`, `read HOME`, a
+    # nameref, an assigning expansion) can move `~` the same way, so neither
+    # where a relative name nor where `~` points is known.
+    ctx["home_unknown"] = ctx["moved"] or ctx["sets_variables"]
+    if ctx["home_unknown"]:
+        # A path could then be another session's transcript.
+        ctx["transcript"] = None
     worst = None
     for seg in segs:
         for finding in _check(seg, ctx):
@@ -246,7 +344,7 @@ AWS_READS_THAT_WRITE = {
 QUIET_REDIRECTS = ("/dev/null", "/dev/stdout", "/dev/stderr")
 
 
-def approve(command, cwd, allowed, env=None, inspector=containers.inspect):
+def approve(command, cwd, allowed, env=None, inspector=containers.inspect, transcript=None):
     """True when the guard itself allows `command` (see the module docstring).
 
     `allowed` is the list of command prefixes, as word lists, that the static
@@ -267,7 +365,7 @@ def approve(command, cwd, allowed, env=None, inspector=containers.inspect):
     verdicts = [_approval(seg, prefixes, cwd, home) for seg in segs]
     if None in verdicts or "read" not in verdicts:
         return False
-    return evaluate(command, cwd, env, inspector) is None
+    return evaluate(command, cwd, env, inspector, transcript=transcript) is None
 
 
 def _approval(seg, prefixes, cwd, home):
@@ -348,6 +446,24 @@ def _without_git_dirs(words):
 # Commands whose path arguments are read. Copy, move, sync and archive tools
 # are here too: their source is read, so a credential path anywhere among
 # their arguments is caught, not only the destination _writer checks.
+# The readers that print or search a file and leave it in place, the only
+# ones the current session's transcript is exempt for (#191).
+# None of them can run a command on the file: rg --pre, awk's system(),
+# bat's and less's pagers and sed's in-place write can, so they are left out.
+TRANSCRIPT_READERS = {
+    "cat",
+    "head",
+    "tail",
+    "grep",
+    "egrep",
+    "fgrep",
+    "wc",
+    "jq",
+    "cut",
+    "tac",
+    "nl",
+}
+
 READERS = {
     "cp",
     "mv",
@@ -520,14 +636,21 @@ def _redirects(seg, ctx):
             continue
         path = containers.expand(target, ctx["cwd"], ctx["home"])
         if op in INPUT_REDIRECTS:
-            cred = containers.credential_target(path, ctx["home"], reading=True)
+            cred = containers.credential_target(
+                path,
+                ctx["home"],
+                reading=True,
+                # `<` feeds any command, so only a transcript reader's counts.
+                transcript=ctx.get("transcript") if seg.name in TRANSCRIPT_READERS else None,
+            )
             if cred:
                 yield Finding(
                     "critical", f"reads {cred} through a redirect, which holds credentials"
                 )
                 continue
         if op in OUTPUT_REDIRECTS:
-            finding = _write_finding(path, ctx)
+            # A `>` or `>>` writes content, so it may write a memory note.
+            finding = _write_finding(path, ctx, note=True)
             if finding:
                 yield finding
 
@@ -871,7 +994,10 @@ def _reader(seg, ctx):
             )
             continue
         path = containers.expand(token, ctx["cwd"], ctx["home"])
-        cred = containers.credential_target(path, ctx["home"], reading=True)
+        # Only a command that leaves the file as it is may read the
+        # transcript: gzip, mv or split read it too, and remove or replace it.
+        own = ctx.get("transcript") if seg.name in TRANSCRIPT_READERS else None
+        cred = containers.credential_target(path, ctx["home"], reading=True, transcript=own)
         if cred:
             yield Finding("critical", f"{seg.name} reads {cred}, which holds credentials")
 
@@ -887,8 +1013,8 @@ def _writer(seg, ctx):
         dests = [a.split("=", 1)[1] for a in args if a.startswith("of=")]
     elif name == "sed":
         in_place = any(
-            a == "--in-place"
-            or a.startswith("--in-place=")
+            # GNU sed takes --in-place abbreviated, down to --i.
+            _long_prefix(a.split("=", 1)[0], ("--in-place",))
             or (a.startswith("-") and not a.startswith("--") and "i" in a[1:])
             for a in args
         )
@@ -904,13 +1030,35 @@ def _writer(seg, ctx):
             )
             continue
         path = containers.expand(token, ctx["cwd"], ctx["home"])
-        finding = _write_finding(path, ctx)
+        # Only a command that writes content is a memory note's writer: cp,
+        # mv, rsync, install and ln can place a link, and what it points at
+        # would be loaded as the note.
+        finding = _write_finding(path, ctx, note=name in NOTE_WRITERS)
         if finding:
             yield finding
+    if name == "mv":
+        # mv removes what it moves, so a source the reader exempts (a tool
+        # output, a memory note, the session's transcript) is still a write.
+        for token in list(_paths(args))[:-1]:
+            if _unresolved(token):
+                continue
+            path = containers.expand(token, ctx["cwd"], ctx["home"])
+            cred = containers.credential_target(path, ctx["home"])
+            if cred:
+                yield Finding("critical", f"mv moves {cred} away, which holds credentials")
 
 
-def _write_finding(path, ctx):
-    cred = containers.credential_target(path, ctx["home"])
+# Not sed: its -i takes a backup suffix that can name a path anywhere, and
+# GNU sed takes --in-place abbreviated.
+NOTE_WRITERS = {"tee", "dd", "truncate", "yq", "jq"}
+
+
+def _write_finding(path, ctx, note=False):
+    # After a `cd`, a relative name read against the hook's cwd may be a
+    # memory note there and a file anywhere else in fact, and after a setter
+    # the guard does not track, so may a path under `~`.
+    note = note and not ctx.get("home_unknown")
+    cred = containers.credential_target(path, ctx["home"], writing=note)
     if cred:
         return Finding("critical", f"overwrites {cred}, which holds credentials")
     runs = containers.exec_target(path, ctx["cwd"], ctx["home"])
@@ -973,6 +1121,204 @@ def _short_cluster(arg):
     return arg.startswith("-") and not arg.startswith("--") and len(arg) > 1
 
 
+# The global options before a git subcommand that leave where and how it
+# matches paths alone; any other (`--git-dir`, `--work-tree`,
+# `--icase-pathspecs`, `--glob-pathspecs`...) makes a named file unknowable.
+GIT_PATH_NEUTRAL = ("--no-pager", "-P", "--no-optional-locks", "--no-replace-objects")
+# The hook's own variables that point git at another tree or index.
+GIT_TREE_ENV = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+)
+
+
+def _env_moves_git(env):
+    """Whether the hook's environment points git at another tree, changes
+    how it matches a pathspec, or sets any core.* config."""
+    for key, value in env.items():
+        value = str(value).lower()
+        if key in GIT_TREE_ENV or key.endswith("_PATHSPECS"):
+            return True
+        if key == "GIT_CONFIG_PARAMETERS" and "core." in value:
+            return True
+        if key.startswith("GIT_CONFIG_KEY_") and value.startswith("core."):
+            return True
+    return False
+
+
+def _git_dir(seg, ctx):
+    """The folder a git command resolves its paths in: the cwd, moved by
+    each `-C <dir>`. None when the guard cannot know it: the line changes
+    directory (`cd`), a `-C` value is unresolved, a `-c` sets core.* or
+    another global option or variable points git at another tree or changes
+    how it matches a pathspec."""
+    words = seg.words
+    # The variables this command gets: its own assignments and ones exported
+    # earlier on the line, judged by name, and the environment the hook runs
+    # in, judged by what it sets (a workbench sets safe.directory and a proxy
+    # through GIT_CONFIG_*, which move nothing).
+    if ctx.get("sets_variables"):
+        # `set -a`, `printf -v`, `read` and the like set names this guard
+        # does not track, which git may then inherit.
+        return None
+    names = set(seg.env) | ctx.get("line_env", set())
+    if (
+        ctx.get("moved")
+        # Any git variable the line sets: GIT_INDEX_FILE, GIT_COMMON_DIR,
+        # GIT_OBJECT_DIRECTORY and others change what git reads, so the
+        # guard's own query would not see what the command sees.
+        or any(key.startswith("GIT_") or key.endswith("_PATHSPECS") for key in names)
+        or _env_moves_git(ctx["env"])
+    ):
+        return None
+    cwd, i = ctx["cwd"], 1
+    while i < len(words) and words[i].startswith("-"):
+        word = words[i]
+        # Any -c could set core.worktree, or include a file that does.
+        if word == "-C" and i + 1 < len(words):
+            value = words[i + 1]
+            if _unresolved(value):
+                return None
+            cwd = containers.expand(value, cwd, ctx["home"])
+            i += 2
+        elif word in GIT_PATH_NEUTRAL:
+            i += 1
+        else:
+            return None
+    return cwd
+
+
+# Characters that let one word stand for more than the file it names: a
+# glob, a brace expansion the shell runs first, a pathspec magic prefix
+# (`:(glob)`, `:/`), the home shorthand, and an expansion the shell could
+# make empty (`docs$1`).
+PATHSPEC_WIDE = "*?[{}~$`"
+
+
+def _named_files(paths, workdir, ctx, source=None):
+    """The files `paths` name, when every one is an existing regular file
+    that git tracks as exactly that file (in the index, or in `source`), so a
+    checkout or restore of them discards no more than a redirect onto each
+    would (#189); otherwise None. A path git could match as a folder (one
+    deleted from the working tree included), a glob, or a path the guard
+    cannot resolve is None."""
+    if workdir is None or not paths:
+        return None
+    if source is not None and (source.startswith("-") or not source):
+        return None
+    files = []
+    for path in paths:
+        # git normalizes `lnk/../docs` to `docs` without following lnk, while
+        # a realpath follows it, so a `.` or `..` component is never named.
+        if (
+            path.startswith((":", "-"))
+            or any(c in path for c in PATHSPEC_WIDE)
+            or any(part in (".", "..") for part in path.split("/"))
+        ):
+            return None
+        # git replaces a link itself, not the file it points at, so a link
+        # is judged as what it is, never as its target.
+        if os.path.islink(os.path.join(workdir, path)):
+            return None
+        full = containers.expand(path, workdir, ctx["home"])
+        if not os.path.isfile(full) or not containers.git_tracks_only(workdir, path, source):
+            return None
+        files.append(full)
+    return files
+
+
+def _long_prefix(arg, names):
+    """Whether `arg` is one of `names` or an abbreviation git accepts for it
+    (`--f` for `--force`)."""
+    return arg.startswith("--") and len(arg) > 2 and any(n.startswith(arg) for n in names)
+
+
+# The words that made every git checkout ask before #189, and the long
+# options git would also take abbreviated. A checkout with none of them
+# still passes as it did (a branch switch); one with any of them passes only
+# in a named file form below.
+# -2 and -3 are git's short spellings of --ours and --theirs.
+CHECKOUT_DISCARDS = ("--", ".", "-f", "-2", "-3")
+CHECKOUT_DISCARD_LONG = ("--force", "--ours", "--theirs", "--pathspec-from-file", "--patch")
+CHECKOUT_FILE_OPTIONS = ("--ours", "--theirs", "-2", "-3", "-q", "--quiet")
+
+
+def _expands(args):
+    """Whether any word holds an expansion the shell runs before git sees it
+    (`--source $REF` can split into a ref and `.`)."""
+    return any(c in a for a in args for c in "$`{}*?[")
+
+
+def _checkout_files(args, workdir, ctx):
+    """For a git checkout: [] when it carries none of the words that discard
+    changes, the files when it checks out named files from the index
+    (`-- <file>`, `--ours|--theirs <file>`), else None. A checkout from a
+    ref is None: it overwrites the staged copy too, which a redirect does
+    not; `git restore --source <ref> <file>` restores only the file."""
+    if not any(
+        a in CHECKOUT_DISCARDS
+        or _long_prefix(a, CHECKOUT_DISCARD_LONG)
+        # -f, -p (--patch) and -2/-3 (--ours/--theirs), alone or in a cluster.
+        or (_short_cluster(a) and any(c in a for c in "fp23"))
+        for a in args
+    ):
+        return []
+    if _expands(args):
+        return None
+    head, paths = (
+        (args[: args.index("--")], args[args.index("--") + 1 :])
+        if "--" in args
+        else (
+            [a for a in args if a.startswith("-")],
+            [a for a in args if not a.startswith("-")],
+        )
+    )
+    if any(a not in CHECKOUT_FILE_OPTIONS for a in head):
+        return None
+    return _named_files(paths, workdir, ctx)
+
+
+RESTORE_STAGED_OPTIONS = ("-S", "--staged", "-q", "--quiet")
+RESTORE_FILE_OPTIONS = ("-W", "--worktree", "-q", "--quiet", "--ours", "--theirs")
+
+
+def _restore_files(args, workdir, ctx):
+    """For a git restore: [] when it leaves the working tree alone
+    (`--staged` only), the files when it restores named files in the working
+    tree alone (from the index, or `--source <ref>`), else None. Any other
+    option, abbreviated or clustered, is None, so nothing git reads
+    differently from this guard can pass."""
+    if _expands(args):
+        return None
+    options, paths, source, i = [], [], None, 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            paths.extend(args[i + 1 :])
+            break
+        if arg in ("-s", "--source"):
+            source = args[i + 1] if i + 1 < len(args) else ""
+            i += 2
+            continue
+        if arg.startswith("--source="):
+            source = arg.split("=", 1)[1]
+        elif arg.startswith("-"):
+            options.append(arg)
+        else:
+            paths.append(arg)
+        i += 1
+    if "-S" in options or "--staged" in options:
+        return [] if all(a in RESTORE_STAGED_OPTIONS for a in options) else None
+    if any(a not in RESTORE_FILE_OPTIONS for a in options):
+        return None
+    return _named_files(paths, workdir, ctx, source)
+
+
 def _dangerous_git_config(key):
     k = key.lower().split("=", 1)[0]
     if k.startswith(
@@ -1022,14 +1368,25 @@ def _git(seg, ctx):
             yield Finding("high", "git reset --hard discards uncommitted work")
     elif sub == "clean" and any(a == "--force" or (_short_cluster(a) and "f" in a) for a in args):
         yield Finding("high", "git clean deletes untracked files")
-    elif sub == "checkout" and any(
-        a in ("--", ".", "-f", "--force", "--ours", "--theirs") for a in args
-    ):
-        yield Finding("high", "this git checkout overwrites changes in the working tree")
-    elif sub == "restore" and (
-        "--staged" not in args or any(a in ("-W", "--worktree") for a in args)
-    ):
-        yield Finding("high", "git restore discards changes in the working tree")
+    elif sub in ("checkout", "restore"):
+        pick = _checkout_files if sub == "checkout" else _restore_files
+        files = pick(args, _git_dir(seg, ctx), ctx)
+        if files is None:
+            yield Finding(
+                "high",
+                "this git checkout overwrites changes in the working tree"
+                if sub == "checkout"
+                else "git restore discards changes in the working tree",
+            )
+        # A named file is overwritten as a redirect onto it would be, so it
+        # is judged the same way: a credential, a startup file, a protected
+        # deployment.
+        for path in files or ():
+            # git may write a link from the index, so a memory note is not
+            # exempt here.
+            finding = _write_finding(path, ctx, note=False)
+            if finding:
+                yield finding
     elif sub == "branch" and any(
         a in ("-D", "-M", "-C", "--force")
         or (_short_cluster(a) and ("D" in a or ("d" in a and "f" in a)))
