@@ -140,10 +140,27 @@ NAMEREF_DECLARERS = {"declare", "typeset", "local"}
 #   after it on its line counts, since a nested `}` can end a match early;
 # - an arithmetic test inside `[[ ]]` (`-eq` and the like).
 # It is matched on the line as the shell joins it, line continuations
-# removed, so `$\<newline>{` is a `${`.
-EXPANSION_SETTER = re.compile(
-    r"\(\(|\$\[|\$\{[^\n]*[\[=(]|\]\+?=|-v\s+\S*\[|\[\[.*-(?:eq|ne|lt|le|gt|ge)\b", re.S
-)
+# removed, so `$\<newline>{` is a `${`. The two forms that look past their
+# opener do so once, from the first opener, so a long line costs a single
+# pass rather than one per opener.
+EXPANSION_SETTER = re.compile(r"\(\(|\$\[|\]\+?=|-v\s+\S*\[")
+ARITHMETIC_TEST = re.compile(r"-(?:eq|ne|lt|le|gt|ge)\b")
+
+
+def _expansion_sets(text):
+    """Whether `text` holds an expansion that can assign a variable (see
+    EXPANSION_SETTER above), in time linear in its length."""
+    text = CONTINUATION.sub(r"\1", text)
+    if EXPANSION_SETTER.search(text):
+        return True
+    test = text.find("[[")
+    if test >= 0 and ARITHMETIC_TEST.search(text, test):
+        return True
+    for line in text.split("\n"):
+        opener = line.find("${")
+        if opener >= 0 and any(c in "[=(" for c in line[opener + 2 :]):
+            return True
+    return False
 
 
 def _declares_untracked(seg):
@@ -198,7 +215,7 @@ def evaluate(
     # A nameref (`declare -n H=HOME`) makes a later `H=...` set the variable
     # it names, which this guard does not follow either; nor does it follow
     # an expansion that assigns (`${a[HOME=1]}`, `$((HOME=1))`).
-    ctx["sets_variables"] = bool(EXPANSION_SETTER.search(CONTINUATION.sub(r"\1", command))) or any(
+    ctx["sets_variables"] = _expansion_sets(command) or any(
         _declares_untracked(seg)
         if seg.name in LINE_EXPORTERS
         else seg.name in SETTERS or seg.name in ANYTHING_SETTERS or seg.name == "set"
