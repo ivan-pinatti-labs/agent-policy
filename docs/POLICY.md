@@ -262,7 +262,8 @@ A new tool gets its own file.
   too: the current session's own (`projects/<project>/<session>.jsonl`),
   the exact path Claude Code passes the hook, with a command that leaves it
   in place (`cat`, `grep`, `tail`, `jq`...), on a line that does not change
-  directory (`cd`, or a wrapper such as `env -C`), set `HOME`, or set a
+  directory (`cd`, or a wrapper such as `env -C`), set `HOME` (an
+  expansion such as `$((HOME=1))` or `${HOME:=x}` included), or set a
   variable by a means the guard does not track (`printf -v`, `read`,
   `set -a`, a nameref such as `declare -n`), so an agent can look up
   what was said before its context was compacted. Another session's

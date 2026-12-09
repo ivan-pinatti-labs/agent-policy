@@ -280,6 +280,35 @@ expect = "deny"
 [[case]]
 command = "N=-n; declare \"$N\" H=HOME; H=/work/protected; echo x > ~/.claude/projects/p/memory/note.md"
 expect = "deny"
+# An expansion in any word can assign HOME as well.
+[[case]]
+command = "declare X=${a[HOME=1]}; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "echo ${a[HOME=1]}; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "X=$((HOME=1)); cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "echo ${HOME:=/work/other}; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "echo $((HOME<<=1)); echo x > ~/.claude/projects/p/memory/note.md"
+expect = "deny"
+# A comparison with HOME, or a longer name, assigns nothing.
+[[case]]
+command = "[[ $HOME == /home/user ]]; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "none"
+[[case]]
+command = "OLD_HOME=1 HOME_DIR=2; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "none"
 # A plain declaration beside the read changes nothing, an expanded value
 # included.
 [[case]]

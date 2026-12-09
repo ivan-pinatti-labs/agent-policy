@@ -120,6 +120,11 @@ def for_mode(finding, mode):
 
 LINE_EXPORTERS = {"export", "declare", "typeset", "readonly", "local"}
 NAMEREF_DECLARERS = {"declare", "typeset", "local"}
+# HOME as the target of an assignment anywhere on a line: `HOME=`, `HOME+=`,
+# an arithmetic compound such as `HOME*=` or `HOME<<=`, an element
+# `HOME[0]=`, or a default `${HOME:=x}`. A comparison (`==`, `!=`, `<=`,
+# `>=`) is not one.
+HOME_ASSIGNED = re.compile(r"\bHOME(?:\[[^\]]*\])?\s*(?::|<<|>>|[-+*/%&|^])?=(?!=)")
 
 
 def _declares_nameref(seg):
@@ -186,8 +191,11 @@ def evaluate(
         for word in (list(seg.env) + (seg.words[1:] if seg.name in LINE_EXPORTERS else []))
     }
     # A line that sets HOME moves `~` for the shell but not for this guard,
-    # which reads it with the hook's HOME, so it is no better than a cd.
-    ctx["moved"] = ctx["moved"] or "HOME" in ctx["line_env"]
+    # which reads it with the hook's HOME, so it is no better than a cd. An
+    # expansion can set it too, in any word of any command: arithmetic
+    # (`$((HOME=1))`, an array subscript `${a[HOME=1]}`) or a default
+    # (`${HOME:=x}`). Any `HOME=` text counts, a quoted one included.
+    ctx["moved"] = ctx["moved"] or "HOME" in ctx["line_env"] or bool(HOME_ASSIGNED.search(command))
     # A setter this guard does not track (`printf -v HOME`, `read HOME`, a
     # nameref) can move `~` the same way, so neither where a relative name
     # nor where `~` points is known.
