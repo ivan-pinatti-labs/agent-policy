@@ -272,9 +272,22 @@ expect = "deny"
 command = "local -rn H=HOME; H=/work/other; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
 transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
 expect = "deny"
-# A plain declaration beside the read changes nothing.
+# So may an option the shell expands first.
+[[case]]
+command = "N=-n; declare \"$N\" H=HOME; H=/work/other; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "N=-n; declare \"$N\" H=HOME; H=/work/protected; echo x > ~/.claude/projects/p/memory/note.md"
+expect = "deny"
+# A plain declaration beside the read changes nothing, an expanded value
+# included.
 [[case]]
 command = "declare -r X=1; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "none"
+[[case]]
+command = "declare X=$PWD; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
 transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
 expect = "none"
 # Nor is a note written after such a setter known to be one.

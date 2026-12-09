@@ -124,9 +124,12 @@ NAMEREF_DECLARERS = {"declare", "typeset", "local"}
 
 def _declares_nameref(seg):
     """Whether a declaration gives a name the nameref attribute (`-n`, alone
-    or in a cluster such as `-rn`)."""
+    or in a cluster such as `-rn`), or may: an option or name the shell
+    expands first (`declare "$N" H=HOME`) could be `-n`. A value after `=`
+    is only a value."""
     return seg.name in NAMEREF_DECLARERS and any(
-        word.startswith("-") and not word.startswith("--") and "n" in word[1:]
+        _expands([word.split("=", 1)[0]])
+        or (word.startswith("-") and not word.startswith("--") and "n" in word[1:])
         for word in seg.words[1:]
     )
 
