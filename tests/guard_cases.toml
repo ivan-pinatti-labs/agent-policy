@@ -300,7 +300,52 @@ expect = "deny"
 [[case]]
 command = "echo $((HOME<<=1)); echo x > ~/.claude/projects/p/memory/note.md"
 expect = "deny"
-# A comparison with HOME, or a longer name, assigns nothing.
+# The form counts, however the name is spelled or nested.
+[[case]]
+command = "echo ${a[HOME[b[0]]=1]}; echo x > ~/.claude/projects/p/memory/note.md"
+expect = "deny"
+[[case]]
+command = "echo ${a[HO\"\"ME=1]}; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "echo ${a[HO\\\nME=1]}; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "a[HO\"\"ME=1]=2; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "a=([HOME=1]=2); cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "[[ -v a[HOME=1] ]]; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "[[ HOME=1 -eq 1 ]]; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "(( HOME=1 )); cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "echo $[HOME=1]; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+# An integer attribute evaluates the value as arithmetic.
+[[case]]
+command = "declare -i X=HOME=1; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+# A comparison with HOME, a plain reference, or a longer name assigns nothing.
+[[case]]
+command = "echo ${HOME} ${X:-y}; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "none"
 [[case]]
 command = "[[ $HOME == /home/user ]]; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
 transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"

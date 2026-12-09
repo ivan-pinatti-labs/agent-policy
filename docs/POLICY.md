@@ -262,10 +262,11 @@ A new tool gets its own file.
   too: the current session's own (`projects/<project>/<session>.jsonl`),
   the exact path Claude Code passes the hook, with a command that leaves it
   in place (`cat`, `grep`, `tail`, `jq`...), on a line that does not change
-  directory (`cd`, or a wrapper such as `env -C`), set `HOME` (an
-  expansion such as `$((HOME=1))` or `${HOME:=x}` included), or set a
+  directory (`cd`, or a wrapper such as `env -C`), set `HOME`, or set a
   variable by a means the guard does not track (`printf -v`, `read`,
-  `set -a`, a nameref such as `declare -n`), so an agent can look up
+  `set -a`, a nameref such as `declare -n` or an integer `declare -i`, or
+  an expansion that can assign: arithmetic such as `$((...))`, an array
+  subscript, `${X:=v}`), so an agent can look up
   what was said before its context was compacted. Another session's
   transcript, the folder, any write and a command that compresses or moves
   it stay critical, since a transcript can hold a secret a command printed.
@@ -281,7 +282,8 @@ A new tool gets its own file.
   a path missing from the working tree (git could match it as a folder), a
   glob, brace or other expansion anywhere on the command, a `.` or `..`
   component, a pathspec magic word, a variable set on the line by a means
-  the guard does not track (`set -a`, `printf -v`, `read`, `declare -n`), a
+  the guard does not track (`set -a`, `printf -v`, `read`, `declare -n`,
+  an assigning expansion such as `$((...))` or an array subscript), a
   checkout from a ref (it overwrites the staged copy too; use `git restore
   --source`), `-f` and `-p` in any spelling, an option the guard does not know, a
   link (git replaces the link, not its target), and a line that changes

@@ -120,21 +120,30 @@ def for_mode(finding, mode):
 
 LINE_EXPORTERS = {"export", "declare", "typeset", "readonly", "local"}
 NAMEREF_DECLARERS = {"declare", "typeset", "local"}
-# HOME as the target of an assignment anywhere on a line: `HOME=`, `HOME+=`,
-# an arithmetic compound such as `HOME*=` or `HOME<<=`, an element
-# `HOME[0]=`, or a default `${HOME:=x}`. A comparison (`==`, `!=`, `<=`,
-# `>=`) is not one.
-HOME_ASSIGNED = re.compile(r"\bHOME(?:\[[^\]]*\])?\s*(?::|<<|>>|[-+*/%&|^])?=(?!=)")
+# Shell text that can assign a variable while it is expanded, in any word of
+# any command. The guard does not take these apart (a name can be spelled
+# with quotes, `HO""ME`, or nested, `a[HOME[b[0]]=1]`), so the form alone
+# counts:
+# - arithmetic: `$((...))`, `((...))`, the old `$[...]`;
+# - a subscript, which is arithmetic too: `${a[...]}`, `a[...]=v`,
+#   `([...]=v)`, `-v a[...]`;
+# - a default that assigns: `${X:=v}`, `${X=v}` (any `=` inside `${`);
+# - an arithmetic test inside `[[ ]]` (`-eq` and the like).
+EXPANSION_SETTER = re.compile(
+    r"\(\(|\$\[|\$\{[^}]*[\[=]|\]\+?=|-v\s+\S*\[|\[\[.*-(?:eq|ne|lt|le|gt|ge)\b", re.S
+)
 
 
-def _declares_nameref(seg):
-    """Whether a declaration gives a name the nameref attribute (`-n`, alone
-    or in a cluster such as `-rn`), or may: an option or name the shell
-    expands first (`declare "$N" H=HOME`) could be `-n`. A value after `=`
-    is only a value."""
+def _declares_untracked(seg):
+    """Whether a declaration gives a name an attribute that makes a later
+    assignment set something the guard does not follow: a nameref (`-n`) or
+    an integer (`-i`, whose value is evaluated as arithmetic), alone or in a
+    cluster such as `-rn`. Or may: an option or name the shell expands first
+    (`declare "$N" H=HOME`) could be either. A value after `=` is only a
+    value."""
     return seg.name in NAMEREF_DECLARERS and any(
         _expands([word.split("=", 1)[0]])
-        or (word.startswith("-") and not word.startswith("--") and "n" in word[1:])
+        or (word.startswith("-") and not word.startswith("--") and any(c in word[1:] for c in "ni"))
         for word in seg.words[1:]
     )
 
@@ -175,9 +184,10 @@ def evaluate(
     # A command that sets variables by a means this guard does not track
     # (set -a, printf -v, read, eval, source...).
     # A nameref (`declare -n H=HOME`) makes a later `H=...` set the variable
-    # it names, which this guard does not follow either.
-    ctx["sets_variables"] = any(
-        _declares_nameref(seg)
+    # it names, which this guard does not follow either; nor does it follow
+    # an expansion that assigns (`${a[HOME=1]}`, `$((HOME=1))`).
+    ctx["sets_variables"] = bool(EXPANSION_SETTER.search(command)) or any(
+        _declares_untracked(seg)
         if seg.name in LINE_EXPORTERS
         else seg.name in SETTERS or seg.name in ANYTHING_SETTERS or seg.name == "set"
         for seg in segs
@@ -191,14 +201,11 @@ def evaluate(
         for word in (list(seg.env) + (seg.words[1:] if seg.name in LINE_EXPORTERS else []))
     }
     # A line that sets HOME moves `~` for the shell but not for this guard,
-    # which reads it with the hook's HOME, so it is no better than a cd. An
-    # expansion can set it too, in any word of any command: arithmetic
-    # (`$((HOME=1))`, an array subscript `${a[HOME=1]}`) or a default
-    # (`${HOME:=x}`). Any `HOME=` text counts, a quoted one included.
-    ctx["moved"] = ctx["moved"] or "HOME" in ctx["line_env"] or bool(HOME_ASSIGNED.search(command))
+    # which reads it with the hook's HOME, so it is no better than a cd.
+    ctx["moved"] = ctx["moved"] or "HOME" in ctx["line_env"]
     # A setter this guard does not track (`printf -v HOME`, `read HOME`, a
-    # nameref) can move `~` the same way, so neither where a relative name
-    # nor where `~` points is known.
+    # nameref, an assigning expansion) can move `~` the same way, so neither
+    # where a relative name nor where `~` points is known.
     ctx["home_unknown"] = ctx["moved"] or ctx["sets_variables"]
     if ctx["home_unknown"]:
         # A path could then be another session's transcript.
