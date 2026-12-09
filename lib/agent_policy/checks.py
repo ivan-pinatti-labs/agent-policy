@@ -24,7 +24,15 @@ import re
 from dataclasses import dataclass
 
 from . import containers
-from .shell import ANYTHING_SETTERS, DIR_CHANGERS, SETTERS, ParseError, lines, segments
+from .shell import (
+    ANYTHING_SETTERS,
+    CONTINUATION,
+    DIR_CHANGERS,
+    SETTERS,
+    ParseError,
+    lines,
+    segments,
+)
 
 # severity -> (decision, rank). Higher rank wins when several fire. Kept in
 # step with tools/render.py's SEVERITY map and docs/POLICY.md.
@@ -127,10 +135,14 @@ NAMEREF_DECLARERS = {"declare", "typeset", "local"}
 # - arithmetic: `$((...))`, `((...))`, the old `$[...]`;
 # - a subscript, which is arithmetic too: `${a[...]}`, `a[...]=v`,
 #   `([...]=v)`, `-v a[...]`;
-# - a default that assigns: `${X:=v}`, `${X=v}` (any `=` inside `${`);
+# - a default that assigns: `${X:=v}`, `${X=v}`, or an offset that is
+#   arithmetic, `${X:${Y:-0}+(HOME=1)}`. A `${` with any `=`, `[` or `(`
+#   after it on its line counts, since a nested `}` can end a match early;
 # - an arithmetic test inside `[[ ]]` (`-eq` and the like).
+# It is matched on the line as the shell joins it, line continuations
+# removed, so `$\<newline>{` is a `${`.
 EXPANSION_SETTER = re.compile(
-    r"\(\(|\$\[|\$\{[^}]*[\[=]|\]\+?=|-v\s+\S*\[|\[\[.*-(?:eq|ne|lt|le|gt|ge)\b", re.S
+    r"\(\(|\$\[|\$\{[^\n]*[\[=(]|\]\+?=|-v\s+\S*\[|\[\[.*-(?:eq|ne|lt|le|gt|ge)\b", re.S
 )
 
 
@@ -186,7 +198,7 @@ def evaluate(
     # A nameref (`declare -n H=HOME`) makes a later `H=...` set the variable
     # it names, which this guard does not follow either; nor does it follow
     # an expansion that assigns (`${a[HOME=1]}`, `$((HOME=1))`).
-    ctx["sets_variables"] = bool(EXPANSION_SETTER.search(command)) or any(
+    ctx["sets_variables"] = bool(EXPANSION_SETTER.search(CONTINUATION.sub(r"\1", command))) or any(
         _declares_untracked(seg)
         if seg.name in LINE_EXPORTERS
         else seg.name in SETTERS or seg.name in ANYTHING_SETTERS or seg.name == "set"

@@ -336,6 +336,19 @@ expect = "deny"
 command = "echo $[HOME=1]; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
 transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
 expect = "deny"
+# A nested brace does not end the expansion early, nor does a line
+# continuation hide its opener.
+[[case]]
+command = "echo ${X:${Y:-0}+(HOME=1)}; echo x > ~/.claude/projects/p/memory/note.md"
+expect = "deny"
+[[case]]
+command = "echo ${X:${Y:-0}+(HOME=1)}; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
+[[case]]
+command = "echo $\\\n{a[HOME=1]}; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
+transcript = "/home/user/.claude/projects/-work-project/0123-abcd.jsonl"
+expect = "deny"
 # An integer attribute evaluates the value as arithmetic.
 [[case]]
 command = "declare -i X=HOME=1; cat ~/.claude/projects/-work-project/0123-abcd.jsonl"
