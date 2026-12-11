@@ -654,6 +654,44 @@ expect = "none"
 [[case]]
 command = "gh -R o/r"
 expect = "none"
+# A -R value the shell expands may hold `pr` and the verb too.
+[[case]]
+command = "gh -R {o/r,pr} close 12 -d"
+expect = "deny"
+[[case]]
+command = "gh -R {o/r,pr,close} 12 -d"
+expect = "deny"
+[[case]]
+command = "gh --repo=$REPO close 12 --delete-branch"
+expect = "deny"
+[[case]]
+command = "gh -R {o/r,pr} merge 12 --admin"
+expect = "deny"
+[[case]]
+command = "gh -R {o/r,pr} view 12"
+expect = "none"
+[[case]]
+command = "gh -R $REPO pr close 12 -d"
+expect = "deny"
+[[case]]
+command = "gh -R $REPO pr merge 12 --auto -d"
+expect = "none"
+[[case]]
+command = "gh -R $REPO pr list"
+expect = "none"
+# A variable or command substitution may hold -d.
+[[case]]
+command = "gh pr close 12 $flags"
+expect = "deny"
+[[case]]
+command = "gh pr $verb 12"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 $(echo -d)"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 --comment 'Superseded? See #13'"
+expect = "none"  # a glob only expands to file names
 
 # curl
 [[case]]

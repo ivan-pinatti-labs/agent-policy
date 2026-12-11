@@ -1622,12 +1622,17 @@ def _git_commit(args):
 
 
 def _gh(seg, ctx):
-    args = _gh_without_repo(seg.words[1:])
+    args, expanded = _gh_without_repo(seg.words[1:])
+    # A -R value the shell expands can hold `pr` and the verb itself
+    # (`gh -R {o/r,pr} close 12 -d`): the words after it are then read as
+    # those of a pull request command, its verb taken to be close.
+    guessed = expanded and args[:1] != ["pr"]
+    pr_args = args if guessed else args[1:] if args[:1] == ["pr"] else None
     if args[:1] == ["api"]:
         yield from _gh_api(args[1:])
-    elif args[:2] == ["pr", "merge"] and "--admin" in args:
+    elif pr_args is not None and pr_args[:1] == ["merge"] and "--admin" in args:
         yield Finding("severe", "gh pr merge --admin skips the merge queue and branch protection")
-    elif args[:1] == ["pr"] and _gh_close_deletes_branch(args[1:]):
+    elif pr_args is not None and _gh_close_deletes_branch(pr_args, guessed):
         yield Finding("severe", "gh pr close --delete-branch deletes the branch on GitHub too")
     elif args[:2] == ["repo", "delete"]:
         yield Finding("severe", "gh repo delete removes the repository")
@@ -1640,30 +1645,42 @@ def _gh(seg, ctx):
 
 
 def _gh_without_repo(args):
-    """The gh words with any -R/--repo before the command dropped: gh
-    reads `gh -R o/r pr close 12` as `gh pr close 12 -R o/r`."""
+    """The gh words with any -R/--repo before the command dropped (gh reads
+    `gh -R o/r pr close 12` as `gh pr close 12 -R o/r`), and whether a
+    dropped value holds an expansion, which may split into more words."""
+    expanded = False
     while args:
         if args[0] in ("-R", "--repo"):
+            expanded = expanded or _expands(args[1:2])
             args = args[2:]
         elif args[0].startswith("--repo=") or (args[0].startswith("-R") and len(args[0]) > 2):
+            expanded = expanded or _expands(args[:1])
             args = args[1:]
         else:
             break
-    return args
+    return args, expanded
 
 
-def _gh_close_deletes_branch(args):
+# Expansions that can turn one word into another or into several: a brace,
+# a variable and a command substitution. A glob is left out: it expands only
+# to file names, and a comment asking a question is common.
+SHELL_SPLITS = "{$`"
+
+
+def _gh_close_deletes_branch(args, guessed=False):
     """Whether `gh pr ... close` (the words after `pr`, -R/--repo allowed
     before the verb) may delete the branch: -d or --delete-branch anywhere,
     whatever value follows (gh takes the last, and a false one is rare
-    enough to hand off too), or any word with a brace, which the shell may
-    expand into one. A verb the shell expands (`{close,12}`) counts as
-    close. A pull request named by a branch or URL holding
-    "delete-branch" is no option. -c/--comment and -R/--repo take a value
-    (the next word, or the rest of a short cluster), skipped to find the
-    verb but searched all the same, a short cluster letter by letter, since
-    a quoted value the parser misreads (a comment starting with `>`) would
-    hand its flag to the one before; after `--` come only pull requests."""
+    enough to hand off too), or any word with a brace, a variable or a
+    command substitution, which the shell may expand into one. A verb the
+    shell expands (`{close,12}`, `$verb`) counts as close, and so does any
+    verb when `pr` itself was guessed (an expanded -R value). A pull
+    request named by a branch or URL holding "delete-branch" is no option.
+    -c/--comment and -R/--repo take a value (the next word, or the rest of
+    a short cluster), skipped to find the verb but searched all the same,
+    a short cluster letter by letter, since a quoted value the parser
+    misreads (a comment starting with `>`) would hand its flag to the one
+    before; after `--` come only pull requests."""
     opts, verb, skip = [], "", False
     for arg in args:
         if not skip and arg == "--":
@@ -1683,8 +1700,9 @@ def _gh_close_deletes_branch(args):
                 opts.append("-" + char)
         elif not verb and not arg.startswith("-"):
             verb = arg
-    return (verb == "close" or _expands([verb])) and any(
-        o == "-d" or o.startswith("--delete-branch") or "{" in o for o in opts
+    return (verb == "close" or guessed or _expands([verb])) and any(
+        o == "-d" or o.startswith("--delete-branch") or any(c in o for c in SHELL_SPLITS)
+        for o in opts
     )
 
 
