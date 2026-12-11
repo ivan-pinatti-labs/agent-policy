@@ -611,6 +611,49 @@ expect = "none"  # after --, "-d" is the pull request
 [[case]]
 command = "gh pr close 12 -h"
 expect = "none"
+[[case]]
+command = "gh pr close 12 --comment '>/dev/null' -d=true"
+expect = "deny"  # the value after --comment is searched letter by letter
+[[case]]
+command = "gh pr close 12 -c -cd"
+expect = "deny"  # gh takes "-cd" as the comment; handed off all the same
+[[case]]
+command = "gh pr {close,12} -d"
+expect = "deny"  # the shell expands the verb into close
+[[case]]
+command = "gh pr $verb 12 -d"
+expect = "deny"
+[[case]]
+command = "gh pr {view,12}"
+expect = "deny"  # a brace anywhere after an expanded verb is handed off
+# -R/--repo before the command is gh's too.
+[[case]]
+command = "gh -R o/r pr close 12 -d"
+expect = "deny"
+[[case]]
+command = "gh --repo o/r pr close 12 --delete-branch"
+expect = "deny"
+[[case]]
+command = "gh --repo=o/r pr close 12 -d"
+expect = "deny"
+[[case]]
+command = "gh -Ro/r pr close 12 -d"
+expect = "deny"
+[[case]]
+command = "gh -R o/r pr close 12"
+expect = "none"
+[[case]]
+command = "gh -R o/r pr merge 12 --auto -d"
+expect = "none"
+[[case]]
+command = "gh -R o/r pr merge 12 --admin"
+expect = "deny"
+[[case]]
+command = "gh -R o/r pr view -d"
+expect = "none"
+[[case]]
+command = "gh -R o/r"
+expect = "none"
 
 # curl
 [[case]]

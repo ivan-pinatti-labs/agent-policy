@@ -1622,7 +1622,7 @@ def _git_commit(args):
 
 
 def _gh(seg, ctx):
-    args = seg.words[1:]
+    args = _gh_without_repo(seg.words[1:])
     if args[:1] == ["api"]:
         yield from _gh_api(args[1:])
     elif args[:2] == ["pr", "merge"] and "--admin" in args:
@@ -1639,17 +1639,31 @@ def _gh(seg, ctx):
         yield Finding("critical", "gh auth status --show-token prints the GitHub token")
 
 
+def _gh_without_repo(args):
+    """The gh words with any -R/--repo before the command dropped: gh
+    reads `gh -R o/r pr close 12` as `gh pr close 12 -R o/r`."""
+    while args:
+        if args[0] in ("-R", "--repo"):
+            args = args[2:]
+        elif args[0].startswith("--repo=") or (args[0].startswith("-R") and len(args[0]) > 2):
+            args = args[1:]
+        else:
+            break
+    return args
+
+
 def _gh_close_deletes_branch(args):
     """Whether `gh pr ... close` (the words after `pr`, -R/--repo allowed
     before the verb) may delete the branch: -d or --delete-branch anywhere,
     whatever value follows (gh takes the last, and a false one is rare
     enough to hand off too), or any word with a brace, which the shell may
-    expand into one. A pull request named by a branch or URL holding
+    expand into one. A verb the shell expands (`{close,12}`) counts as
+    close. A pull request named by a branch or URL holding
     "delete-branch" is no option. -c/--comment and -R/--repo take a value
     (the next word, or the rest of a short cluster), skipped to find the
-    verb but searched all the same, since a quoted value the parser misreads
-    (a comment starting with `>`) would hand its flag to the one before;
-    after `--` come only pull requests."""
+    verb but searched all the same, a short cluster letter by letter, since
+    a quoted value the parser misreads (a comment starting with `>`) would
+    hand its flag to the one before; after `--` come only pull requests."""
     opts, verb, skip = [], "", False
     for arg in args:
         if not skip and arg == "--":
@@ -1657,6 +1671,8 @@ def _gh_close_deletes_branch(args):
         opts.append(arg)
         if skip:
             skip = False
+            if _short_cluster(arg):
+                opts.extend("-" + char for char in arg[1:])
         elif arg in ("--comment", "--repo"):
             skip = True
         elif _short_cluster(arg):
@@ -1667,7 +1683,7 @@ def _gh_close_deletes_branch(args):
                 opts.append("-" + char)
         elif not verb and not arg.startswith("-"):
             verb = arg
-    return verb == "close" and any(
+    return (verb == "close" or _expands([verb])) and any(
         o == "-d" or o.startswith("--delete-branch") or "{" in o for o in opts
     )
 
