@@ -1471,6 +1471,18 @@ expect = "deny"  # -I takes the next word
 command = "xargs --max-chars 100 cat ~/.ssh/id_ed25519"
 expect = "deny"
 [[case]]
+command = "xargs -l cat ~/.ssh/id_ed25519"
+expect = "deny"  # -l takes its value attached or none
+[[case]]
+command = "xargs -l cat README.md"
+expect = "none"
+[[case]]
+command = "xargs --process-slot-var SLOT cat ~/.ssh/id_ed25519"
+expect = "deny"
+[[case]]
+command = "xargs --process-slot-var SLOT cat README.md"
+expect = "none"
+[[case]]
 command = "gh pr close 12 --comment=<(true)-d"
 expect = "none"  # one word, the comment, as bash passes it
 [[case]]
