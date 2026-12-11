@@ -49,6 +49,9 @@ expect = "allow"
 command = ["gh", "pr", "merge", "12", "--auto"]
 expect = "allow"
 [[case]]
+command = ["gh", "pr", "close", "12"]
+expect = "prompt"
+[[case]]
 command = ["gh", "auth", "status"]
 expect = "allow"
 [[case]]

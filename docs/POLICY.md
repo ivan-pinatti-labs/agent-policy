@@ -122,6 +122,7 @@ is allowed. Every deny stays a deny, whatever the
 mode. What unattended allows is the development cycle, and only that:
 
 - `gh release create/edit/upload`, `gh workflow run`, `gh issue close`,
+  `gh pr close`,
   `gh label create/edit`, `git push --tags`;
 - `gh api` POST and PATCH, and GraphQL mutations, to any endpoint as far as
   this policy is concerned;

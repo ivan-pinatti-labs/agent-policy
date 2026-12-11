@@ -31,22 +31,24 @@ severity = "low"
 reason = "The pull request flow"
 prefix = [
   ["gh", "pr", ["create", "edit", "comment", "review", "ready", "merge",
-                "close", "reopen", "checkout"]],
+                "reopen", "checkout"]],
   ["gh", "issue", ["create", "comment", "edit"]],
   ["gh", "run", ["rerun", "cancel"]],
 ]
 
 [[rule]]
 severity = "high"
-reason = "Publishes a release, runs a workflow, closes an issue, labels, or writes through gh api"
+reason = "Publishes a release, runs a workflow, closes an issue or pull request, labels, or writes through gh api"
 # Unattended (docs/POLICY.md, "Modes"): the development cycle, tags and
 # releases included. A gh api write through the airlock's broker is only a
-# review reply or resolving a thread.
+# review reply or resolving a thread. Closing a pull request drops its
+# review and its place in the merge flow, so with someone there it asks;
+# unattended closes a superseded one of its own.
 modes = { unattended = "low" }
 prefix = [
   ["gh", "release", ["create", "edit", "upload"]],
   ["gh", "workflow", "run"],
-  ["gh", "issue", "close"],
+  ["gh", ["issue", "pr"], "close"],
   ["gh", "label", ["create", "edit"]],
 ]
 claude = [
