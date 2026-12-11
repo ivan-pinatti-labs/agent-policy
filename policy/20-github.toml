@@ -43,7 +43,9 @@ reason = "Publishes a release, runs a workflow, closes an issue or pull request,
 # releases included. A gh api write through the airlock's broker is only a
 # review reply or resolving a thread. Closing a pull request drops its
 # review and its place in the merge flow, so with someone there it asks;
-# unattended closes a superseded one of its own.
+# unattended may close any the broker lets it reach, a superseded one say.
+# Closing with --delete-branch deletes the branch on GitHub, which the guard
+# hands off as it does git push --delete.
 modes = { unattended = "low" }
 prefix = [
   ["gh", "release", ["create", "edit", "upload"]],

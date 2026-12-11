@@ -514,6 +514,50 @@ expect = "none"
 [[case]]
 command = "gh pr merge 12 --admin"
 expect = "deny"
+# gh pr close asks through its static rule (allowed unattended); deleting
+# the head branch with it is a remote branch deletion, like git push --delete.
+[[case]]
+command = "gh pr close 12 --comment 'superseded by #13'"
+expect = "none"
+[[case]]
+command = "gh pr close 12 --delete-branch"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 -d"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 --delete-branch=true"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 --delete-branch=false"
+expect = "none"
+[[case]]
+command = "gh pr close 12 -dc done"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 -cd"
+expect = "none"  # -c takes "d" as its comment
+[[case]]
+command = "gh pr close 12 -c -d"
+expect = "none"  # -c takes "-d" as its comment
+[[case]]
+command = "gh pr close 12 --comment -d -R o/r"
+expect = "none"
+[[case]]
+command = "gh pr close 12 --repo -d"
+expect = "none"
+[[case]]
+command = "gh pr close 12 -Ro/r -d"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 -R -d"
+expect = "none"  # -R takes "-d" as its repository
+[[case]]
+command = "gh pr close -- -d"
+expect = "none"  # after --, "-d" is the pull request
+[[case]]
+command = "gh pr close 12 -h"
+expect = "none"
 
 # curl
 [[case]]

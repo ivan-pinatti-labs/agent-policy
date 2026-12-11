@@ -1627,6 +1627,8 @@ def _gh(seg, ctx):
         yield from _gh_api(args[1:])
     elif args[:2] == ["pr", "merge"] and "--admin" in args:
         yield Finding("severe", "gh pr merge --admin skips the merge queue and branch protection")
+    elif args[:2] == ["pr", "close"] and _gh_close_deletes_branch(args[2:]):
+        yield Finding("severe", "gh pr close --delete-branch deletes the branch on GitHub too")
     elif args[:2] == ["repo", "delete"]:
         yield Finding("severe", "gh repo delete removes the repository")
     elif args[:2] == ["auth", "token"]:
@@ -1635,6 +1637,30 @@ def _gh(seg, ctx):
         a in ("-t", "--show-token") or (_short_cluster(a) and "t" in a) for a in args[2:]
     ):
         yield Finding("critical", "gh auth status --show-token prints the GitHub token")
+
+
+def _gh_close_deletes_branch(args):
+    """Whether `gh pr close` is given -d/--delete-branch, read as gh reads
+    its options: -c/--comment and -R/--repo take a value (the next word, or
+    the rest of a short cluster), and -d may sit in a cluster before one."""
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg == "--":
+            return False
+        elif arg in ("--comment", "--repo"):
+            skip = True
+        elif arg == "--delete-branch" or arg.startswith("--delete-branch="):
+            return arg.partition("=")[2].lower() not in ("false", "0")
+        elif _short_cluster(arg):
+            for i, char in enumerate(arg[1:], 1):
+                if char == "d":
+                    return True
+                if char in "cR":
+                    skip = i == len(arg) - 1
+                    break
+    return False
 
 
 GH_FIELD_FLAGS = ("-f", "-F", "--field", "--raw-field", "--input")
