@@ -41,8 +41,8 @@ severity = "high"
 reason = "Publishes a release, runs a workflow, closes an issue or pull request, labels, or writes through gh api"
 # Unattended (docs/POLICY.md, "Modes"): the development cycle, tags and
 # releases included. A gh api write through the airlock's broker is only a
-# review reply or resolving a thread. Closing a pull request drops its
-# review and its place in the merge flow, so with someone there it asks;
+# review reply or resolving a thread. Closing a pull request takes it out
+# of the merge flow (and the merge queue), so with someone there it asks;
 # unattended may close any the broker lets it reach, a superseded one say.
 # Closing with --delete-branch deletes the branch on GitHub, which the guard
 # hands off as it does git push --delete.

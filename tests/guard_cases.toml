@@ -541,6 +541,18 @@ expect = "deny"
 command = "gh pr close 12 --{delete-branch,comment=done}"
 expect = "deny"  # the shell expands the brace into --delete-branch
 [[case]]
+command = "gh pr close 12 --delete-{branch,branch}"
+expect = "deny"
+[[case]]
+command = "gh pr close {--delete-branch,12}"
+expect = "deny"
+[[case]]
+command = "gh pr close feature/delete-branch"
+expect = "none"  # a pull request named by its branch
+[[case]]
+command = "gh pr close https://github.com/o/delete-branch/pull/3 -c done"
+expect = "none"
+[[case]]
 command = "gh pr --repo=o/r close 12 -d"
 expect = "deny"
 [[case]]

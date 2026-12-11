@@ -1643,8 +1643,9 @@ def _gh_close_deletes_branch(args):
     """Whether `gh pr ... close` (the words after `pr`, -R/--repo allowed
     before the verb) may delete the branch: -d or --delete-branch anywhere,
     whatever value follows (gh takes the last, and a false one is rare
-    enough to hand off too), or a word naming delete-branch that the shell
-    may expand into it (a brace). -c/--comment and -R/--repo take a value
+    enough to hand off too), or any word with a brace, which the shell may
+    expand into one. A pull request named by a branch or URL holding
+    "delete-branch" is no option. -c/--comment and -R/--repo take a value
     (the next word, or the rest of a short cluster); after `--` come only
     pull requests."""
     words, skip = [], False
@@ -1666,7 +1667,9 @@ def _gh_close_deletes_branch(args):
         else:
             words.append(arg)
     verb = next((w for w in words if not w.startswith("-")), "")
-    return verb == "close" and any(w == "-d" or "delete-branch" in w for w in words)
+    return verb == "close" and any(
+        w == "-d" or w.startswith("--delete-branch") or "{" in w for w in words
+    )
 
 
 GH_FIELD_FLAGS = ("-f", "-F", "--field", "--raw-field", "--input")
