@@ -192,12 +192,14 @@ The hand-off message tells the agent not to retry, rephrase or work around
 the command, and gives the user the exact line to run themselves:
 `! <command>` works in both agents. Where the guard knows a tool that makes
 the same change safely (`Finding.instead`), it tells Claude Code to use that
-tool in place of the hand-off: a memory note written by a file command that
-can also write a link or another path (`sed -i`, `cp`, `install`) is refused
-with a pointer to the Edit and Write tools, since a routine note edit is not
-something to hand the user. Only when nothing else on the line is refused
-(an `mv` also removes its source); Codex, which has no such tool for a path
-outside its workspace, keeps the hand-off.
+tool in place of the hand-off. So far that is one case: a plain `sed -i` (no
+backup suffix, script file or second file) on one memory note is refused
+with a pointer to the Edit tool, since a routine note edit is not something
+to hand the user. Not when anything else on the line is refused, the note is
+named through a link, inside a protected deployment or where a git hook runs
+it, nor in plan mode; and never for Codex, which has no such tool for a path
+outside its workspace. Every other command keeps the hand-off: Edit does not
+reproduce what `cp`, `mv`, `install` or `ln` also do.
 
 A payload the guard cannot read is refused rather than allowed: a hook that
 lets everything through the moment it breaks still looks like protection.

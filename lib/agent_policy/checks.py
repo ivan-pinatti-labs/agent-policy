@@ -1044,22 +1044,24 @@ def _writer(seg, ctx):
             continue
         path = containers.expand(token, ctx["cwd"], ctx["home"])
         named = containers.expand(token, ctx["cwd"], ctx["home"], resolve=False)
-        # Claude Code's Edit tool makes the same change only for a command
-        # that writes this one file in place and nothing else: not mv (it
-        # removes its source), ln or rsync (a link, --remove-source-files),
-        # nor sed with a script file or more than one file, and not through a
-        # link, which sed -i would replace where Edit writes its target.
+        # Claude Code's Edit tool makes the same change only for a plain
+        # `sed -i` on this one file: no backup suffix, script file or second
+        # file. Not cp, mv, install, ln or rsync, whose sources, modes, links
+        # and -t targets Edit does not reproduce; not through a link, which
+        # sed -i would replace where Edit writes its target; and not by a name
+        # inside a protected deployment.
         editable = (
-            name in EDITABLE_WRITERS
+            name == "sed"
             and len(dests) == 1
-            and not (name == "sed" and _sed_script_file(args))
+            and _sed_plain_in_place(args)
             and not os.path.islink(named)
+            and not any(containers.under(named, root) for root in ctx["protected"])
         )
         # Only a command that writes content is a memory note's writer: cp,
         # mv, rsync, install and ln can place a link, and what it points at
         # would be loaded as the note.
         finding = _write_finding(
-            path, ctx, note=name in NOTE_WRITERS, writer=name if editable else "", named=named
+            path, ctx, note=name in NOTE_WRITERS, writer=name if editable else ""
         )
         if finding:
             yield finding
@@ -1078,8 +1080,6 @@ def _writer(seg, ctx):
 # Not sed: its -i takes a backup suffix that can name a path anywhere, and
 # GNU sed takes --in-place abbreviated.
 NOTE_WRITERS = {"tee", "dd", "truncate", "yq", "jq"}
-# File commands whose refused note write Claude Code's Edit tool can make.
-EDITABLE_WRITERS = {"sed", "cp", "install"}
 
 # Claude Code's own file tools; the guard gives this in place of the hand-off
 # to Claude Code only (hooks/guard), where those tools write any file.
@@ -1089,17 +1089,48 @@ EDIT_NOTE = (
 )
 
 
-def _sed_script_file(args):
-    """Whether sed is given a script file (-f, --file), whose name the guard
-    lists among the files it writes."""
-    return any(
-        _long_prefix(a.split("=", 1)[0], ("--file",))
-        or (a.startswith("-") and not a.startswith("--") and "f" in a[1:])
-        for a in args
-    )
+# sed short options that change no file: -n, -E, -r, -s, -u and -z.
+SED_NO_FILE_FLAGS = frozenset(("n", "E", "r", "s", "u", "z"))
 
 
-def _write_finding(path, ctx, note=False, writer="", named=""):
+def _sed_plain_in_place(args):
+    """Whether sed edits in place with no backup suffix and no option beyond
+    an expression and a few that change no file (-n, -E, -r, -s, -u, -z): the
+    change Edit makes to the same file. Anything else, a script file (-f) or
+    an option this does not know, is not."""
+    in_place = False
+    words = iter(args)
+    for arg in words:
+        if arg == "--":
+            break
+        if not arg.startswith("-") or arg == "-":
+            continue
+        if arg.startswith("--"):
+            name = arg.split("=", 1)[0]
+            if arg == "--in-place":
+                in_place = True
+            elif name == "--expression":
+                if "=" not in arg:
+                    next(words, None)
+            elif arg not in ("--regexp-extended", "--quiet", "--silent"):
+                return False
+            continue
+        for index, char in enumerate(arg[1:], 1):
+            if char == "i":
+                if arg[index + 1 :]:
+                    return False  # a backup suffix
+                in_place = True
+            elif char == "e":
+                # The expression is the rest of the word, or the next one.
+                if not arg[index + 1 :]:
+                    next(words, None)
+                break
+            elif char not in SED_NO_FILE_FLAGS:
+                return False
+    return in_place
+
+
+def _write_finding(path, ctx, note=False, writer=""):
     # After a `cd`, a relative name read against the hook's cwd may be a
     # memory note there and a file anywhere else in fact, and after a setter
     # the guard does not track, so may a path under `~`.
@@ -1110,17 +1141,20 @@ def _write_finding(path, ctx, note=False, writer="", named=""):
         and writer
         and not ctx.get("home_unknown")
         and containers.memory_note_file(path, ctx["home"])
-        # A note inside a protected deployment stays a hand-off: the guard
-        # sees only shell commands, so Edit would skip that refusal.
+        # A note inside a protected deployment, or one a git hook would run,
+        # stays a hand-off: the guard sees only shell commands, so Edit would
+        # skip that refusal.
         and not any(containers.under(path, root) for root in ctx["protected"])
+        and not containers.exec_target(path, ctx["cwd"], ctx["home"])
     ):
-        # A file command (_writer) refused only for how it writes: the agent's
-        # own file tools write a note as they write any file, so point there
-        # rather than hand a routine note edit to the user.
+        # A plain `sed -i` (_writer) refused only for how it can write: the
+        # agent's own file tools write a note as they write any file, so point
+        # there, at the file sed would change, rather than hand a routine
+        # note edit to the user.
         return Finding(
             "critical",
-            f"{writer} writes the memory note {containers.tilde(named or path, ctx['home'])}, "
-            "and it can write a link or another path as well",
+            f"{writer} -i writes the memory note {containers.tilde(path, ctx['home'])}, "
+            "and its in-place option can also name a backup anywhere",
             instead=EDIT_NOTE,
         )
     if cred:

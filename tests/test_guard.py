@@ -159,6 +159,26 @@ class Symlinks(unittest.TestCase):
         # sed -i replaces the link with a file, where Edit writes its target.
         self.assertFalse(self.instead(f"sed -i s/a/b/ {memory}/link.md"))
 
+    def test_the_note_named_is_the_one_sed_would_change(self):
+        """A name through a linked folder shows the note sed would write,
+        and a name inside a protected deployment keeps the hand-off."""
+        memory = self.home / ".claude" / "projects" / "-project" / "memory"
+        (memory / "sub").mkdir(parents=True)
+        (memory / "n.md").write_text("a\n")
+        live = self.root / "live"
+        live.mkdir()
+        (live / "jump").symlink_to(memory / "sub")
+        finding = evaluate(
+            "sed -i s/a/b/ jump/../n.md",
+            str(live),
+            env=self.env,
+            inspector=fake_inspect,
+        )
+        self.assertIn("~/.claude/projects/-project/memory/n.md", finding.reason)
+        env = dict(self.env, AGENT_POLICY_PROTECTED=str(live))
+        finding = evaluate("sed -i s/a/b/ jump/../n.md", str(live), env=env, inspector=fake_inspect)
+        self.assertFalse(finding.instead)
+
     def test_a_note_in_a_protected_deployment_keeps_the_hand_off(self):
         memory = self.home / ".claude" / "projects" / "-project" / "memory"
         memory.mkdir(parents=True)
@@ -418,13 +438,17 @@ class HookProtocol(unittest.TestCase):
         out = self.run_hook("claude", f"sed -i s/a/b/ {note}")
         reason = out["permissionDecisionReason"]
         self.assertEqual("deny", out["permissionDecision"])
-        self.assertIn("sed writes the memory note ~/.claude/projects/-work-project/", reason)
+        self.assertIn("sed -i writes the memory note ~/.claude/projects/-work-project/", reason)
         self.assertIn("Edit or Write tool", reason)
         self.assertNotIn("! sed", reason)
         self.assertNotIn("holds credentials", reason)
         # Codex has no Edit tool, and its sandbox may not reach ~/.claude.
         out = self.run_hook("codex", f"sed -i s/a/b/ {note}")
         self.assertEqual("deny", out["permissionDecision"])
+        self.assertIn(f"! sed -i s/a/b/ {note}", out["permissionDecisionReason"])
+        self.assertNotIn("Edit or Write", out["permissionDecisionReason"])
+        # Plan mode does not let the file tools write.
+        out = self.run_hook("claude", f"sed -i s/a/b/ {note}", mode="plan")
         self.assertIn(f"! sed -i s/a/b/ {note}", out["permissionDecisionReason"])
         self.assertNotIn("Edit or Write", out["permissionDecisionReason"])
 

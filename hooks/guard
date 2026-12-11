@@ -260,10 +260,13 @@ def main(argv):
         respond(
             "deny",
             f"Blocked ({tag}): {finding.reason}. "
-            # Finding.instead names Claude Code's tools; Codex gets the hand-off.
+            # Finding.instead names Claude Code's file tools, which plan mode
+            # does not let write; Codex, and plan mode, get the hand-off.
             + (
                 finding.instead
-                if finding.instead and agent == "claude"
+                if finding.instead
+                and agent == "claude"
+                and payload.get("permission_mode") != "plan"
                 else HAND_OFF.format(command=one_line)
             ),
             shown,

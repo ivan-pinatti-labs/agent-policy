@@ -224,7 +224,7 @@ expect = "deny"
 [[case]]
 command = "cp -P notes.md ~/.claude/projects/-work-project/memory/MEMORY.md"
 expect = "deny"
-instead = true
+instead = false
 # sed never reads the transcript nor writes a note: its -i backup suffix can
 # name a path anywhere, and GNU sed takes --in-place abbreviated.
 [[case]]
@@ -761,8 +761,38 @@ instead = false
 command = "rm -r ~/.claude/projects/-work-project/memory"
 expect = "deny"
 # A note write refused for its command names the Edit tool (Finding.instead)
-# only when nothing else on the line is refused: an mv also removes its
-# source, and a curl or git write is not a file edit.
+# only for a plain `sed -i` on that one note, with nothing else on the line
+# refused: Edit does not reproduce a backup suffix, a script file, a second
+# file, an mv's removed source, a cp -t target, an install mode, a link, nor a
+# curl or git write.
+[[case]]
+command = "sed -i s/a/b/ ~/.claude/projects/p/memory/n.md"
+expect = "deny"
+instead = true
+[[case]]
+command = "sed -n -E -i -es/foo/bar/ ~/.claude/projects/p/memory/n.md"
+expect = "deny"
+instead = true
+[[case]]
+command = "sed --in-place --expression s/a/b/ ~/.claude/projects/p/memory/n.md"
+expect = "deny"
+instead = true
+[[case]]
+command = "sed -i.bak s/a/b/ ~/.claude/projects/p/memory/n.md"
+expect = "deny"
+instead = false
+[[case]]
+command = "sed --in-place=.bak s/a/b/ ~/.claude/projects/p/memory/n.md"
+expect = "deny"
+instead = false
+[[case]]
+command = "sed -i s/a/b/ ~/.claude/projects/p/memory/repo/.git/hooks/n.md"
+expect = "deny"
+instead = false
+[[case]]
+command = "cp -t /work/archive ~/.claude/projects/p/memory/n.md"
+expect = "deny"
+instead = false
 [[case]]
 command = "mv ~/.claude/projects/-work-project/memory/a.md ~/.claude/projects/-work-project/memory/b.md"
 expect = "deny"
@@ -778,11 +808,11 @@ instead = false
 [[case]]
 command = "install -m 600 draft.md ~/.claude/projects/p/memory/n.md"
 expect = "deny"
-instead = true
+instead = false
 [[case]]
 command = "cp draft.md ~/.claude/projects/p/memory/n.md"
 expect = "deny"
-instead = true
+instead = false
 # Edit would leave mv's source, and covers one file of a sed on two, and a
 # sed script file is read, not written.
 [[case]]
