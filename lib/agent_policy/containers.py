@@ -95,7 +95,7 @@ def home_prefix(path):
     return 0
 
 
-def expand(path, cwd, home):
+def expand(path, cwd, home, resolve=True):
     prefix = home_prefix(path)
     if prefix:
         path = home + path[prefix:]
@@ -105,8 +105,9 @@ def expand(path, cwd, home):
         path = os.path.join(cwd, path)
     # realpath follows any symlink on the way, so a link that points at a
     # credential or a startup file is judged by where it leads. A path that
-    # does not exist yet is only normalized.
-    return os.path.realpath(path)
+    # does not exist yet is only normalized. Without `resolve`, the path as
+    # the command names it.
+    return os.path.realpath(path) if resolve else os.path.normpath(path)
 
 
 def has_unexpanded(source):

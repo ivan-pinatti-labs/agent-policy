@@ -1043,10 +1043,24 @@ def _writer(seg, ctx):
             )
             continue
         path = containers.expand(token, ctx["cwd"], ctx["home"])
+        named = containers.expand(token, ctx["cwd"], ctx["home"], resolve=False)
+        # Claude Code's Edit tool makes the same change only for a command
+        # that writes this one file in place and nothing else: not mv (it
+        # removes its source), ln or rsync (a link, --remove-source-files),
+        # nor sed with a script file or more than one file, and not through a
+        # link, which sed -i would replace where Edit writes its target.
+        editable = (
+            name in EDITABLE_WRITERS
+            and len(dests) == 1
+            and not (name == "sed" and _sed_script_file(args))
+            and not os.path.islink(named)
+        )
         # Only a command that writes content is a memory note's writer: cp,
         # mv, rsync, install and ln can place a link, and what it points at
         # would be loaded as the note.
-        finding = _write_finding(path, ctx, note=name in NOTE_WRITERS, writer=name)
+        finding = _write_finding(
+            path, ctx, note=name in NOTE_WRITERS, writer=name if editable else "", named=named
+        )
         if finding:
             yield finding
     if name == "mv":
@@ -1064,6 +1078,8 @@ def _writer(seg, ctx):
 # Not sed: its -i takes a backup suffix that can name a path anywhere, and
 # GNU sed takes --in-place abbreviated.
 NOTE_WRITERS = {"tee", "dd", "truncate", "yq", "jq"}
+# File commands whose refused note write Claude Code's Edit tool can make.
+EDITABLE_WRITERS = {"sed", "cp", "install"}
 
 # Claude Code's own file tools; the guard gives this in place of the hand-off
 # to Claude Code only (hooks/guard), where those tools write any file.
@@ -1073,7 +1089,17 @@ EDIT_NOTE = (
 )
 
 
-def _write_finding(path, ctx, note=False, writer=""):
+def _sed_script_file(args):
+    """Whether sed is given a script file (-f, --file), whose name the guard
+    lists among the files it writes."""
+    return any(
+        _long_prefix(a.split("=", 1)[0], ("--file",))
+        or (a.startswith("-") and not a.startswith("--") and "f" in a[1:])
+        for a in args
+    )
+
+
+def _write_finding(path, ctx, note=False, writer="", named=""):
     # After a `cd`, a relative name read against the hook's cwd may be a
     # memory note there and a file anywhere else in fact, and after a setter
     # the guard does not track, so may a path under `~`.
@@ -1084,13 +1110,16 @@ def _write_finding(path, ctx, note=False, writer=""):
         and writer
         and not ctx.get("home_unknown")
         and containers.memory_note_file(path, ctx["home"])
+        # A note inside a protected deployment stays a hand-off: the guard
+        # sees only shell commands, so Edit would skip that refusal.
+        and not any(containers.under(path, root) for root in ctx["protected"])
     ):
         # A file command (_writer) refused only for how it writes: the agent's
         # own file tools write a note as they write any file, so point there
         # rather than hand a routine note edit to the user.
         return Finding(
             "critical",
-            f"{writer} writes the memory note {containers.tilde(path, ctx['home'])}, "
+            f"{writer} writes the memory note {containers.tilde(named or path, ctx['home'])}, "
             "and it can write a link or another path as well",
             instead=EDIT_NOTE,
         )

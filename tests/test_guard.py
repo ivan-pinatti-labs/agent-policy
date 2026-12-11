@@ -145,6 +145,27 @@ class Symlinks(unittest.TestCase):
         self.assertEqual("deny", self.decide("echo x >> rc"))
         self.assertEqual("deny", self.decide("cp notes.md rc"))
 
+    def instead(self, command, env=None):
+        finding = evaluate(command, str(self.project), env=env or self.env, inspector=fake_inspect)
+        self.assertEqual("deny", finding.decision, finding.reason)
+        return finding.instead
+
+    def test_the_edit_tool_only_for_a_note_named_as_itself(self):
+        memory = self.home / ".claude" / "projects" / "-project" / "memory"
+        memory.mkdir(parents=True)
+        (memory / "real.md").write_text("a\n")
+        (memory / "link.md").symlink_to(memory / "real.md")
+        self.assertTrue(self.instead(f"sed -i s/a/b/ {memory}/real.md"))
+        # sed -i replaces the link with a file, where Edit writes its target.
+        self.assertFalse(self.instead(f"sed -i s/a/b/ {memory}/link.md"))
+
+    def test_a_note_in_a_protected_deployment_keeps_the_hand_off(self):
+        memory = self.home / ".claude" / "projects" / "-project" / "memory"
+        memory.mkdir(parents=True)
+        (memory / "real.md").write_text("a\n")
+        env = dict(self.env, AGENT_POLICY_PROTECTED=str(memory))
+        self.assertFalse(self.instead(f"sed -i s/a/b/ {memory}/real.md", env))
+
     def test_mounting_through_a_link(self):
         self.assertEqual("deny", self.decide("podman run --rm -v ./key:/k alpine true"))
 

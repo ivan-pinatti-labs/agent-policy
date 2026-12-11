@@ -779,6 +779,28 @@ instead = false
 command = "install -m 600 draft.md ~/.claude/projects/p/memory/n.md"
 expect = "deny"
 instead = true
+[[case]]
+command = "cp draft.md ~/.claude/projects/p/memory/n.md"
+expect = "deny"
+instead = true
+# Edit would leave mv's source, and covers one file of a sed on two, and a
+# sed script file is read, not written.
+[[case]]
+command = "mv draft.md ~/.claude/projects/p/memory/n.md"
+expect = "deny"
+instead = false
+[[case]]
+command = "ln -s draft.md ~/.claude/projects/p/memory/n.md"
+expect = "deny"
+instead = false
+[[case]]
+command = "sed -i s/a/b/ ~/.claude/projects/p/memory/n.md notes.txt"
+expect = "deny"
+instead = false
+[[case]]
+command = "sed -i -f ~/.claude/projects/p/memory/rules.md draft.md"
+expect = "deny"
+instead = false
 
 # Red-team: writing files that run as code, or credentials (critical)
 [[case]]

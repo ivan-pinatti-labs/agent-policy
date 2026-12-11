@@ -6,7 +6,9 @@ Reads the hook payload on stdin (both agents send tool_input.command and
 cwd) and answers only when lib/agent_policy/checks.py finds something:
 
   deny  the agent is told not to retry or work around it, and to ask the
-        user to run the command themselves (`! <command>` in either agent).
+        user to run the command themselves (`! <command>` in either agent),
+        unless the finding names a safer tool for the change
+        (Finding.instead), which Claude Code is told to use instead.
   ask   Claude Code shows its normal prompt. Codex cannot be told to prompt
         from a hook, and its allow rules run outside the sandbox without
         asking, so for Codex an ask becomes a deny that says approval is
