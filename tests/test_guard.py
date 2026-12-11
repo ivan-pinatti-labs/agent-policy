@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import tomllib
 import unittest
 from pathlib import Path
@@ -85,6 +86,23 @@ class Approvals(unittest.TestCase):
 
     def test_nothing_allowed_approves_nothing(self):
         self.assertFalse(approve("git -C /work/other status", "/work/project", [], env=ENV))
+
+
+class SedScript(unittest.TestCase):
+    def test_a_long_backslash_run_is_judged_quickly(self):
+        """A sed script the substitution check rejects must not backtrack
+        past the hook's deadline before the refusal goes out."""
+        script = "s/a/" + "\\" * 60 + "/w"
+        start = time.monotonic()
+        finding = evaluate(
+            f"sed -i '{script}' ~/.claude/projects/p/memory/n.md",
+            "/work/project",
+            env=ENV,
+            inspector=fake_inspect,
+        )
+        self.assertLess(time.monotonic() - start, 1)
+        self.assertEqual("deny", finding.decision)
+        self.assertFalse(finding.instead)
 
 
 class Symlinks(unittest.TestCase):

@@ -818,6 +818,16 @@ command = "sed -i 's|a/b|c\\|d|g2' ~/.claude/projects/p/memory/n.md"
 expect = "deny"
 instead = true
 [[case]]
+# Two backslashes are one escaped backslash, so the | after them ends the
+# substitution and the w command after it writes a second file.
+command = "sed -i 's|a|b\\\\|;w /tmp/note-copy|' ~/.claude/projects/p/memory/n.md"
+expect = "deny"
+instead = false
+[[case]]
+command = "sed -i 's|a|b\\\\\\||' ~/.claude/projects/p/memory/n.md"
+expect = "deny"
+instead = true
+[[case]]
 command = "sed -i s/a/b/ ~/.claude/projects/p/memory/*.md"
 expect = "deny"
 instead = false

@@ -1099,7 +1099,9 @@ SED_NO_FILE_FLAGS = frozenset(("n", "E", "r", "s", "u", "z"))
 # the replacement (escapes allowed), and flags that write nothing beyond the
 # file edited (not w, which writes another file, e, which runs the pattern
 # space as a command, nor p, which prints).
-SED_SUBSTITUTION = re.compile(r"s([^\\\n])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[gIiMm0-9]*", re.S)
+SED_SUBSTITUTION = re.compile(
+    r"s([^\\\n])(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1[gIiMm0-9]*", re.S
+)
 
 
 def _sed_plain_in_place(args):
