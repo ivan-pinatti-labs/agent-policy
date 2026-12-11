@@ -84,6 +84,48 @@ class ReservedWords(unittest.TestCase):
         self.assertEqual([["function"]], self.commands("function"))
 
 
+class QuotedOperators(unittest.TestCase):
+    """A quoted or escaped operator or redirection character is text: it
+    neither ends a command nor redirects, and the word keeps it as written."""
+
+    def parsed(self, line):
+        return [(seg.words, seg.redirects) for seg in segments(line)]
+
+    def test_quoted_words_stay_words(self):
+        for line, words in (
+            ("echo '>x y' z", ["echo", ">x y", "z"]),
+            ('echo ">" z', ["echo", ">", "z"]),
+            ("echo \\> z", ["echo", ">", "z"]),
+            ("echo '<<<' z", ["echo", "<<<", "z"]),
+            ("echo ';' z", ["echo", ";", "z"]),
+            ('echo "a && b" z', ["echo", "a && b", "z"]),
+            ("echo a\\|b z", ["echo", "a|b", "z"]),
+            ("echo '2>&1' z", ["echo", "2>&1", "z"]),
+            ("echo '(' z", ["echo", "(", "z"]),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual([(words, [])], self.parsed(line))
+
+    def test_unquoted_operators_still_split(self):
+        self.assertEqual(
+            [(["echo", "a"], [(">", "x")]), (["echo", "b"], [])],
+            self.parsed("echo a >x; echo b"),
+        )
+        self.assertEqual([(["echo", "a"], [(">", "x y")])], self.parsed("echo a >'x y'"))
+
+    def test_quotes_are_found_as_shlex_finds_them(self):
+        # An escaped quote opens nothing, a backslash inside single quotes
+        # escapes nothing, and inside double quotes it escapes only `"`.
+        self.assertEqual([(["echo", "'", "x"], [(">", "y")])], self.parsed("echo \\' x >y"))
+        self.assertEqual([(["echo", "a\\", "x"], [(">", "y")])], self.parsed("echo 'a\\' x >y"))
+        self.assertEqual([(["echo", 'a">b'], [])], self.parsed('echo "a\\">b"'))
+        self.assertEqual([(["echo", "a\\"], [(">", "b")])], self.parsed('echo "a\\\\">b'))
+
+    def test_a_reserved_character_cannot_be_read(self):
+        with self.assertRaises(ParseError):
+            list(segments("echo \ue000"))
+
+
 class EngineInspect(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())

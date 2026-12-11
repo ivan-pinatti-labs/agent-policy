@@ -220,7 +220,56 @@ def _drop_duplication(match, text):
     return ">/dev/null"
 
 
+# Operator and redirection characters, each with a stand in from Unicode's
+# private use area that they are swapped for while quoted (see _mask).
+SHELL_SYMBOLS = ";&|()<>"
+MASKED = {char: chr(0xE000 + i) for i, char in enumerate(SHELL_SYMBOLS)}
+UNMASKED = str.maketrans({stand_in: char for char, stand_in in MASKED.items()})
+
+
+class Quoted(str):
+    """A word holding an operator or redirection character that was quoted
+    or escaped (`'>x'`, `\\;`, `"a|b"`): text, never an operator or a
+    redirection, however it reads once its quotes are gone."""
+
+
+def _mask(text):
+    """`text` with every quoted or escaped operator or redirection character
+    swapped for its stand in, so neither the rewrites in _tokens nor the
+    lexer reads it as one. Quotes are found as shlex finds them in posix
+    mode: nothing escapes inside single quotes, and a backslash inside
+    double quotes escapes only `"` and itself."""
+    if any(stand_in in text for stand_in in MASKED.values()):
+        raise ParseError("the line holds a character the parser reserves")
+    out, quote, i = [], None, 0
+    while i < len(text):
+        char = text[i]
+        if quote is None and char == "\\" and i + 1 < len(text):
+            out.append(char + MASKED.get(text[i + 1], text[i + 1]))
+            i += 2
+            continue
+        if quote == '"' and char == "\\" and text[i + 1 : i + 2] in ('"', "\\"):
+            out.append(text[i : i + 2])
+            i += 2
+            continue
+        if quote is None and char in "'\"":
+            quote = char
+        elif char == quote:
+            quote = None
+        elif quote is not None:
+            char = MASKED.get(char, char)
+        out.append(char)
+        i += 1
+    return "".join(out)
+
+
+def _unmask(token):
+    text = token.translate(UNMASKED)
+    return Quoted(text) if text != token else text
+
+
 def _tokens(text):
+    text = _mask(text)
     text = FD_NUMBER.sub("", text)
     # Redirections that contain & would otherwise read as the & operator.
     text = DUP_REDIRECT.sub(lambda m: _drop_duplication(m, text), text)
@@ -233,7 +282,7 @@ def _tokens(text):
     lexer.whitespace_split = True
     lexer.commenters = ""
     try:
-        return list(lexer)
+        return [_unmask(token) for token in lexer]
     except ValueError as err:
         raise ParseError(str(err)) from err
 
@@ -289,7 +338,7 @@ def _split_redirects(tokens):
     they are dropped rather than kept as targets."""
     words, redirects, i = [], [], 0
     while i < len(tokens):
-        match = REDIRECT.match(tokens[i])
+        match = None if isinstance(tokens[i], Quoted) else REDIRECT.match(tokens[i])
         if not match:
             words.append(tokens[i])
             i += 1
@@ -335,7 +384,9 @@ def segments(command, cwd=None, _depth=0, _known=None, partial=False):
         return
     raw, current = [], []
     for token in [*tokens, None]:
-        if token is None or (token and set(token) <= OPERATOR_CHARS):
+        if token is None or (
+            token and not isinstance(token, Quoted) and set(token) <= OPERATOR_CHARS
+        ):
             raw.append((current, token))
             current = []
         else:

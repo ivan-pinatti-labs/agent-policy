@@ -1381,6 +1381,27 @@ expect = "none"
 command = "echo 2 > notes.txt"
 expect = "none"
 
+# A quoted or escaped operator is a word: it neither redirects nor ends the
+# command, so the words after it stay with the command.
+[[case]]
+command = "git push origin feature '>' --force"
+expect = "deny"  # read as a redirect, ">" took --force as its file
+[[case]]
+command = "git push origin feature \\> --force"
+expect = "deny"
+[[case]]
+command = "git push origin feature ';' --force"
+expect = "deny"  # read as ";", --force became a command of its own
+[[case]]
+command = "git push origin feature '&&' --force"
+expect = "deny"
+[[case]]
+command = "echo '>~/.bashrc'"
+expect = "none"  # text, not a redirect into ~/.bashrc
+[[case]]
+command = "echo x >~/'.bashrc'"
+expect = "deny"
+
 # agent-policy's own backups hold byte-for-byte copies of policy files
 [[case]]
 command = "cat ~/.local/state/agent-policy/backups/20261005T000000Z/manifest.json"

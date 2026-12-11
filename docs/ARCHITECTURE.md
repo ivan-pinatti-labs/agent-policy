@@ -230,7 +230,10 @@ write:
 2. `$(...)` and backtick bodies are read as commands of their own.
 3. The line is tokenized with `shlex`, and split on `&&`, `||`, `;`, `|`,
    `&`, parentheses and newlines. Descriptor duplications such as `2>&1`
-   are rewritten first so their `&` is not read as an operator. `<` and `>`
+   are rewritten first so their `&` is not read as an operator. An operator
+   or redirection character inside quotes or escaped (`'>x'`, `\;`) is
+   text, never an operator, so the word keeps it and the words after it
+   stay with the command. `<` and `>`
    outside quotes are split into their own tokens, and every redirection
    (`>`, `>>`, `>|`, `<`, `<>`, with or without a descriptor number) is
    taken out of the command's words into a list of (operator, target)
