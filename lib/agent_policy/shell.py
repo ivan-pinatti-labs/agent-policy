@@ -55,6 +55,12 @@ WRAPPERS = {
     "flock": {"-w", "--timeout", "-E", "--conflict-exit-code"},
     "env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
 }
+# Wrappers that join the rest of the line and hand it to `sh -c`, where a
+# quoted operator works as one again, unless an option (matched here) makes
+# them run it as given.
+# cspell:disable-next-line
+SHELL_WRAPPERS = {"watch": re.compile(r"--exec|-[bcCeghpqrtw]*x[bcCeghpqrtwx]*")}
+NEVER = re.compile(r"(?!)")
 # Wrappers followed by one positional argument before the command.
 WRAPPER_POSITIONAL = {"timeout": 1, "flock": 1}
 # Reserved words that open, continue or close a compound command. In command
@@ -225,6 +231,8 @@ def _drop_duplication(match, text):
 SHELL_SYMBOLS = ";&|()<>"
 MASKED = {char: chr(0xE000 + i) for i, char in enumerate(SHELL_SYMBOLS)}
 UNMASKED = str.maketrans({stand_in: char for char, stand_in in MASKED.items()})
+# An ANSI-C string (`$'...'`) holding `\'`, up to that escaped quote.
+ANSI_C_ESCAPED_QUOTE = re.compile(r"\$'(?:[^'\\]|\\[^'])*\\'")
 
 
 class Quoted(str):
@@ -244,6 +252,10 @@ def _mask(text):
     out, quote, i = [], None, 0
     while i < len(text):
         char = text[i]
+        if quote is None and text.startswith("$'", i) and ANSI_C_ESCAPED_QUOTE.match(text, i):
+            # bash ends `$'...'` at the first quote no backslash escapes,
+            # shlex at the first quote: the two would part ways.
+            raise ParseError("a $'...' string holding an escaped quote cannot be read")
         if quote is None and char == "\\" and i + 1 < len(text):
             out.append(char + MASKED.get(text[i + 1], text[i + 1]))
             i += 2
@@ -289,14 +301,15 @@ def _tokens(text):
 
 def _unwrap(words):
     """Drop leading reserved words, assignments and wrappers; return
-    (words, env, wrapped)."""
-    env, wrapped = {}, False
+    (words, env, wrapped, joined): joined is the line a wrapper hands to a
+    shell (SHELL_WRAPPERS), or None."""
+    env, wrapped, joined = {}, False, None
     words = list(words)
     changed = True
     while words and changed:
         changed = False
         if words[0] in RESERVED_HEADER:
-            return [], env, wrapped
+            return [], env, wrapped, joined
         if words[0] == "function" and len(words) > 1:
             # `function name { ...`: the name is not a command, the body is.
             del words[:2]
@@ -316,8 +329,10 @@ def _unwrap(words):
             words.pop(0)
             wrapped = True
             takes_value = WRAPPERS[head]
+            execs = False
             while words and words[0].startswith("-") and words[0] != "--":
                 flag = words.pop(0)
+                execs = execs or bool(SHELL_WRAPPERS.get(head, NEVER).fullmatch(flag))
                 if flag in takes_value and words:
                     words.pop(0)
             if words and words[0] == "--":
@@ -325,8 +340,10 @@ def _unwrap(words):
             for _ in range(WRAPPER_POSITIONAL.get(head, 0)):
                 if words:
                     words.pop(0)
+            if head in SHELL_WRAPPERS and not execs and joined is None:
+                joined = " ".join(words)
             changed = True
-    return words, env, wrapped
+    return words, env, wrapped, joined
 
 
 REDIRECT = re.compile(r"^(\d*)(>>|>\||<<<|<<|<>|>|<)(.*)$")
@@ -402,7 +419,7 @@ def segments(command, cwd=None, _depth=0, _known=None, partial=False):
         if not tokens:
             continue
         plain, redirects = _split_redirects(tokens)
-        words, env, wrapped = _unwrap(plain)
+        words, env, wrapped, joined = _unwrap(plain)
         if not (words or redirects):
             continue
         if variables:
@@ -417,6 +434,9 @@ def segments(command, cwd=None, _depth=0, _known=None, partial=False):
             nested = _nested_script(seg)
             if nested is not None:
                 yield from segments(nested, _depth=_depth + 1, partial=partial)
+        if joined is not None:
+            # The shell reads the joined line again, quoted operators and all.
+            yield from segments(joined, _depth=_depth + 1, partial=partial)
 
 
 def _nested_script(seg):
@@ -722,7 +742,7 @@ def _skip_reserved(tokens):
 
 
 def _command_words(tokens):
-    words, _, _ = _unwrap(_split_redirects(tokens)[0])
+    words = _unwrap(_split_redirects(tokens)[0])[0]
     return words
 
 

@@ -1401,6 +1401,18 @@ expect = "none"  # text, not a redirect into ~/.bashrc
 [[case]]
 command = "echo x >~/'.bashrc'"
 expect = "deny"
+[[case]]
+command = "watch echo '>' ~/.bashrc"
+expect = "deny"  # watch hands the line to sh -c, where ">" is one again
+[[case]]
+command = "watch -n 5 echo \\; rm -rf ~"
+expect = "deny"
+[[case]]
+command = "watch -x echo '>' ~/.bashrc"
+expect = "none"  # -x runs echo as given, so ">" stays text
+[[case]]
+command = "echo $'\\'' >~/.bashrc #'"
+expect = "ask"  # bash and the parser end the $'...' string in different places
 
 # agent-policy's own backups hold byte-for-byte copies of policy files
 [[case]]

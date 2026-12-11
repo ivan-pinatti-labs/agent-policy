@@ -1684,9 +1684,9 @@ def _gh_close_deletes_branch(args):
     named by a branch or URL holding "delete-branch" is no option.
     -c/--comment and -R/--repo take a value (the next word, or the rest of
     a short cluster), skipped to find the verb but searched all the same,
-    a short cluster letter by letter, since a quoted value the parser
-    misreads (a comment starting with `>`) would hand its flag to the one
-    before; after `--` come only pull requests."""
+    a short cluster letter by letter, since a word the guard takes for a
+    value when gh does not would hide a flag in it; after `--` come only
+    pull requests."""
     opts, plain, verb, skip = [], [], "", False
     for arg in args:
         if not skip and arg == "--":

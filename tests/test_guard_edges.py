@@ -125,6 +125,18 @@ class QuotedOperators(unittest.TestCase):
         with self.assertRaises(ParseError):
             list(segments("echo \ue000"))
 
+    def test_an_escaped_quote_in_an_ansi_c_string_cannot_be_read(self):
+        with self.assertRaises(ParseError):
+            list(segments("echo $'\\'' >x #'"))
+        self.assertEqual([(["echo", "$a\\nb"], [(">", "x")])], self.parsed("echo $'a\\nb' >x"))
+
+    def test_watch_hands_its_line_to_a_shell(self):
+        self.assertIn((["echo"], [(">", "x")]), self.parsed("watch echo '>' x"))
+        self.assertIn((["rm", "y"], []), self.parsed("watch -t -n 5 -- echo \\; rm y"))
+        for line in ("watch -x echo '>' x", "watch --exec echo '>' x", "watch -tx echo '>' x"):
+            with self.subTest(line=line):
+                self.assertEqual([(["echo", ">", "x"], [])], self.parsed(line))
+
 
 class EngineInspect(unittest.TestCase):
     def setUp(self):
