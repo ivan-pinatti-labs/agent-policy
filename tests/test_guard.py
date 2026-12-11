@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import tomllib
 import unittest
 from pathlib import Path
@@ -52,6 +53,10 @@ class GuardCases(unittest.TestCase):
                 )
                 got = finding.decision if finding else "none"
                 self.assertEqual(case["expect"], got, finding.reason if finding else "no finding")
+                if "instead" in case:
+                    self.assertEqual(
+                        case["instead"], bool(finding and finding.instead), "Finding.instead"
+                    )
                 if "approve" in case:
                     approved = approve(
                         case["command"],
@@ -81,6 +86,23 @@ class Approvals(unittest.TestCase):
 
     def test_nothing_allowed_approves_nothing(self):
         self.assertFalse(approve("git -C /work/other status", "/work/project", [], env=ENV))
+
+
+class SedScript(unittest.TestCase):
+    def test_a_long_backslash_run_is_judged_quickly(self):
+        """A sed script the substitution check rejects must not backtrack
+        past the hook's deadline before the refusal goes out."""
+        script = "s/a/" + "\\" * 60 + "/w"
+        start = time.monotonic()
+        finding = evaluate(
+            f"sed -i '{script}' ~/.claude/projects/p/memory/n.md",
+            "/work/project",
+            env=ENV,
+            inspector=fake_inspect,
+        )
+        self.assertLess(time.monotonic() - start, 1)
+        self.assertEqual("deny", finding.decision)
+        self.assertFalse(finding.instead)
 
 
 class Symlinks(unittest.TestCase):
@@ -140,6 +162,54 @@ class Symlinks(unittest.TestCase):
     def test_writing_through_a_link(self):
         self.assertEqual("deny", self.decide("echo x >> rc"))
         self.assertEqual("deny", self.decide("cp notes.md rc"))
+
+    def instead(self, command, env=None):
+        finding = evaluate(command, str(self.project), env=env or self.env, inspector=fake_inspect)
+        self.assertEqual("deny", finding.decision, finding.reason)
+        return finding.instead
+
+    def test_the_edit_tool_only_for_a_note_named_as_itself(self):
+        memory = self.home / ".claude" / "projects" / "-project" / "memory"
+        memory.mkdir(parents=True)
+        (memory / "real.md").write_text("a\n")
+        (memory / "link.md").symlink_to(memory / "real.md")
+        self.assertTrue(self.instead(f"sed -i s/a/b/ {memory}/real.md"))
+        # sed -i replaces the link with a file, where Edit writes its target.
+        self.assertFalse(self.instead(f"sed -i s/a/b/ {memory}/link.md"))
+
+    def test_the_note_named_is_the_one_sed_would_change(self):
+        """A name through a linked folder shows the note sed would write,
+        and a name inside a protected deployment keeps the hand-off."""
+        memory = self.home / ".claude" / "projects" / "-project" / "memory"
+        (memory / "sub").mkdir(parents=True)
+        (memory / "n.md").write_text("a\n")
+        live = self.root / "live"
+        live.mkdir()
+        (live / "jump").symlink_to(memory / "sub")
+        finding = evaluate(
+            "sed -i s/a/b/ jump/../n.md",
+            str(live),
+            env=self.env,
+            inspector=fake_inspect,
+        )
+        self.assertIn("~/.claude/projects/-project/memory/n.md", finding.reason)
+        env = dict(self.env, AGENT_POLICY_PROTECTED=str(live))
+        finding = evaluate("sed -i s/a/b/ jump/../n.md", str(live), env=env, inspector=fake_inspect)
+        self.assertFalse(finding.instead)
+        # The link sed -i would replace is the one in the note folder.
+        (memory / "link.md").symlink_to(memory / "n.md")
+        finding = evaluate(
+            "sed -i s/a/b/ jump/../link.md", str(live), env=self.env, inspector=fake_inspect
+        )
+        self.assertEqual("deny", finding.decision)
+        self.assertFalse(finding.instead)
+
+    def test_a_note_in_a_protected_deployment_keeps_the_hand_off(self):
+        memory = self.home / ".claude" / "projects" / "-project" / "memory"
+        memory.mkdir(parents=True)
+        (memory / "real.md").write_text("a\n")
+        env = dict(self.env, AGENT_POLICY_PROTECTED=str(memory))
+        self.assertFalse(self.instead(f"sed -i s/a/b/ {memory}/real.md", env))
 
     def test_mounting_through_a_link(self):
         self.assertEqual("deny", self.decide("podman run --rm -v ./key:/k alpine true"))
@@ -387,6 +457,32 @@ class HookProtocol(unittest.TestCase):
             out = self.run_hook(agent, "git push origin main --force")
             self.assertEqual("deny", out["permissionDecision"])
             self.assertIn("! git push origin main --force", out["permissionDecisionReason"])
+
+    def test_a_memory_note_edit_points_to_the_file_tools(self):
+        note = f"{ENV['HOME']}/.claude/projects/-work-project/memory/note.md"
+        out = self.run_hook("claude", f"sed -i s/a/b/ {note}")
+        reason = out["permissionDecisionReason"]
+        self.assertEqual("deny", out["permissionDecision"])
+        self.assertIn("sed -i writes the memory note ~/.claude/projects/-work-project/", reason)
+        self.assertIn("Edit or Write tool", reason)
+        self.assertNotIn("! sed", reason)
+        self.assertNotIn("holds credentials", reason)
+        # Codex has no Edit tool, and its sandbox may not reach ~/.claude.
+        out = self.run_hook("codex", f"sed -i s/a/b/ {note}")
+        self.assertEqual("deny", out["permissionDecision"])
+        self.assertIn(f"! sed -i s/a/b/ {note}", out["permissionDecisionReason"])
+        self.assertNotIn("Edit or Write", out["permissionDecisionReason"])
+        # Plan mode does not let the file tools write.
+        out = self.run_hook("claude", f"sed -i s/a/b/ {note}", mode="plan")
+        self.assertIn(f"! sed -i s/a/b/ {note}", out["permissionDecisionReason"])
+        self.assertNotIn("Edit or Write", out["permissionDecisionReason"])
+
+    def test_another_refusal_on_the_line_keeps_the_hand_off(self):
+        note = f"{ENV['HOME']}/.claude/projects/-work-project/memory/note.md"
+        line = f"sed -i s/a/b/ {note} && git push --force origin main"
+        reason = self.run_hook("claude", line)["permissionDecisionReason"]
+        self.assertIn(f"! {line}", reason)
+        self.assertNotIn("Edit or Write", reason)
 
     def test_ask_is_a_prompt_for_claude_and_a_deny_for_codex(self):
         self.assertEqual("ask", self.run_hook("claude", "git branch -D x")["permissionDecision"])

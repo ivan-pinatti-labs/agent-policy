@@ -95,7 +95,7 @@ def home_prefix(path):
     return 0
 
 
-def expand(path, cwd, home):
+def expand(path, cwd, home, resolve=True):
     prefix = home_prefix(path)
     if prefix:
         path = home + path[prefix:]
@@ -105,8 +105,16 @@ def expand(path, cwd, home):
         path = os.path.join(cwd, path)
     # realpath follows any symlink on the way, so a link that points at a
     # credential or a startup file is judged by where it leads. A path that
-    # does not exist yet is only normalized.
-    return os.path.realpath(path)
+    # does not exist yet is only normalized. Without `resolve`, the path as
+    # the command names it, `..` and links left in place.
+    return os.path.realpath(path) if resolve else path
+
+
+def opened_entry(path):
+    """The directory entry a command opens at `path` (absolute, as named):
+    its folder resolved as the kernel walks it, so a `..` after a link leaves
+    the link's target, and its last name left as it is, link or not."""
+    return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
 
 
 def has_unexpanded(source):
@@ -156,6 +164,22 @@ def _exempt(path, rel, reading, writing, transcript):
         return path == os.path.realpath(transcript)
     # A memory note, written by a shell as the Edit tool already writes it.
     return writing and memory_note(rel) and rel.endswith(".md")
+
+
+def memory_note_file(path, home):
+    """Whether `path` (absolute) is a `.md` memory note in a Claude Code
+    profile folder: a file the agent's own editor tool may write. A path
+    outside `home` starts its relative form with `..`, no profile folder."""
+    rel = os.path.relpath(path, home)
+    top = rel.split(os.sep, 1)[0]
+    return any(top.startswith(p) for p in CREDENTIAL_PREFIXES) and _exempt(
+        path, rel, False, True, None
+    )
+
+
+def tilde(path, home):
+    """`path` (absolute, under `home`) written from `~`."""
+    return "~/" + os.path.relpath(path, home)
 
 
 def credential_target(path, home, reading=False, writing=False, transcript=None):

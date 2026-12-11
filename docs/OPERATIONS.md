@@ -193,7 +193,7 @@ Add this to your global instructions for each agent: `~/.claude/CLAUDE.md`
 ```markdown
 A command refused with "Blocked by agent-policy" is handed to the user: do
 not retry it, rephrase it or work around it; ask the user to run it with
-`! <command>`. For throwaway containers, networks and volumes use
+`! <command>`, unless the refusal names a tool to use instead. For throwaway containers, networks and volumes use
 `agent-scratch <verb> <slug> ...` with the task's branch slug, and
 `agent-scratch purge <slug>` when done.
 ```

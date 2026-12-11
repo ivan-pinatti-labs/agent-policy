@@ -103,6 +103,9 @@ class Finding:
     # _check. A fixed word, never a path or a value from the line, so the ask
     # log (lib/agent_policy/asklog.py) can record it.
     check: str = ""
+    # What the agent should do instead, where the guard knows a tool that
+    # makes the same change safely; it replaces the hand-off to the user.
+    instead: str = ""
 
     @property
     def decision(self):
@@ -118,10 +121,14 @@ def for_mode(finding, mode):
     its key, or, unattended, denied where it would ask."""
     severity = MODE_SEVERITY.get(mode, {}).get(finding.key)
     if severity:
-        return Finding(severity, finding.reason, finding.key, finding.check)
+        return Finding(severity, finding.reason, finding.key, finding.check, finding.instead)
     if mode == "unattended" and finding.decision == "ask":
         return Finding(
-            "severe", f"{finding.reason} (unattended: nobody to ask)", finding.key, finding.check
+            "severe",
+            f"{finding.reason} (unattended: nobody to ask)",
+            finding.key,
+            finding.check,
+            finding.instead,
         )
     return finding
 
@@ -240,14 +247,20 @@ def evaluate(
         # A path could then be another session's transcript.
         ctx["transcript"] = None
     worst = None
+    refused = 0
     for seg in segs:
         for finding in _check(seg, ctx):
             finding = for_mode(finding, mode)
             # A finding the mode allows is no opinion: the static rules decide.
             if finding.decision == "allow":
                 continue
+            refused += 1
             if worst is None or finding.rank > worst.rank:
                 worst = finding
+    # A safer tool makes only the change it names: with anything else on the
+    # line refused too (an `mv` also removes its source), the hand-off stays.
+    if worst is not None and worst.instead and refused > 1:
+        worst = Finding(worst.severity, worst.reason, worst.key, worst.check)
     return worst
 
 
@@ -1030,10 +1043,28 @@ def _writer(seg, ctx):
             )
             continue
         path = containers.expand(token, ctx["cwd"], ctx["home"])
+        named = containers.expand(token, ctx["cwd"], ctx["home"], resolve=False)
+        # Claude Code's Edit tool makes the same change only for a plain
+        # `sed -i` on this one file: no backup suffix, script file or second
+        # file. Not cp, mv, install, ln or rsync, whose sources, modes, links
+        # and -t targets Edit does not reproduce; not through a link, which
+        # sed -i would replace where Edit writes its target; and not by a name
+        # inside a protected deployment.
+        editable = (
+            name == "sed"
+            and len(dests) == 1
+            # A glob or a brace expansion can name several notes.
+            and not any(char in token for char in "*?[{")
+            and _sed_plain_in_place(args)
+            and not os.path.islink(containers.opened_entry(named))
+            and not any(containers.under(named, root) for root in ctx["protected"])
+        )
         # Only a command that writes content is a memory note's writer: cp,
         # mv, rsync, install and ln can place a link, and what it points at
         # would be loaded as the note.
-        finding = _write_finding(path, ctx, note=name in NOTE_WRITERS)
+        finding = _write_finding(
+            path, ctx, note=name in NOTE_WRITERS, writer=name if editable else ""
+        )
         if finding:
             yield finding
     if name == "mv":
@@ -1052,13 +1083,95 @@ def _writer(seg, ctx):
 # GNU sed takes --in-place abbreviated.
 NOTE_WRITERS = {"tee", "dd", "truncate", "yq", "jq"}
 
+# Claude Code's own file tools; the guard gives this in place of the hand-off
+# to Claude Code only (hooks/guard), where those tools write any file.
+EDIT_NOTE = (
+    "Do not retry it in the shell or work around it. Make the change with the "
+    "Edit or Write tool instead, which writes a memory note like any other file."
+)
 
-def _write_finding(path, ctx, note=False):
+
+# sed short options that change no file: -n, -E, -r, -s, -u and -z.
+SED_NO_FILE_FLAGS = frozenset(("n", "E", "r", "s", "u", "z"))
+
+
+# One sed substitution and nothing else: `s`, a delimiter, the pattern and
+# the replacement (escapes allowed), and flags that write nothing beyond the
+# file edited (not w, which writes another file, e, which runs the pattern
+# space as a command, nor p, which prints).
+SED_SUBSTITUTION = re.compile(
+    r"s([^\\\n])(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1[gIiMm0-9]*", re.S
+)
+
+
+def _sed_plain_in_place(args):
+    """Whether sed edits in place with no backup suffix, no option beyond an
+    expression and a few that change no file (-n, -E, -r, -s, -u, -z), and a
+    script that is one substitution writing nothing else: the change Edit
+    makes to the same file. Anything else, a script file (-f), another
+    command in the script or an option this does not know, is not."""
+    in_place = False
+    scripts, operands = [], []
+    words = iter(args)
+    for arg in words:
+        if arg == "--":
+            operands.extend(words)
+            break
+        if not arg.startswith("-") or arg == "-":
+            operands.append(arg)
+            continue
+        if arg.startswith("--"):
+            name, _, value = arg.partition("=")
+            if arg == "--in-place":
+                in_place = True
+            elif name == "--expression":
+                scripts.append(value if "=" in arg else next(words, ""))
+            elif arg not in ("--regexp-extended", "--quiet", "--silent"):
+                return False
+            continue
+        for index, char in enumerate(arg[1:], 1):
+            if char == "i":
+                if arg[index + 1 :]:
+                    return False  # a backup suffix
+                in_place = True
+            elif char == "e":
+                # The expression is the rest of the word, or the next one.
+                scripts.append(arg[index + 1 :] or next(words, ""))
+                break
+            elif char not in SED_NO_FILE_FLAGS:
+                return False
+    # Without -e, the first operand is the script.
+    scripts = scripts or operands[:1] or [""]
+    return in_place and all(SED_SUBSTITUTION.fullmatch(s) for s in scripts)
+
+
+def _write_finding(path, ctx, note=False, writer=""):
     # After a `cd`, a relative name read against the hook's cwd may be a
     # memory note there and a file anywhere else in fact, and after a setter
     # the guard does not track, so may a path under `~`.
     note = note and not ctx.get("home_unknown")
     cred = containers.credential_target(path, ctx["home"], writing=note)
+    if (
+        cred
+        and writer
+        and not ctx.get("home_unknown")
+        and containers.memory_note_file(path, ctx["home"])
+        # A note inside a protected deployment, or one a git hook would run,
+        # stays a hand-off: the guard sees only shell commands, so Edit would
+        # skip that refusal.
+        and not any(containers.under(path, root) for root in ctx["protected"])
+        and not containers.exec_target(path, ctx["cwd"], ctx["home"])
+    ):
+        # A plain `sed -i` (_writer) refused only for how it can write: the
+        # agent's own file tools write a note as they write any file, so point
+        # there, at the file sed would change, rather than hand a routine
+        # note edit to the user.
+        return Finding(
+            "critical",
+            f"{writer} -i writes the memory note {containers.tilde(path, ctx['home'])}, "
+            "and its in-place option can also name a backup anywhere",
+            instead=EDIT_NOTE,
+        )
     if cred:
         return Finding("critical", f"overwrites {cred}, which holds credentials")
     runs = containers.exec_target(path, ctx["cwd"], ctx["home"])
