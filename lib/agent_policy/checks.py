@@ -1623,16 +1623,19 @@ def _git_commit(args):
 
 def _gh(seg, ctx):
     args, expanded = _gh_without_repo(seg.words[1:])
-    # A -R value the shell expands can hold `pr` and the verb itself
-    # (`gh -R {o/r,pr} close 12 -d`): the words after it are then read as
-    # those of a pull request command, its verb taken to be close.
-    guessed = expanded and args[:1] != ["pr"]
-    pr_args = args if guessed else args[1:] if args[:1] == ["pr"] else None
-    if args[:1] == ["api"]:
+    if expanded and args[:1] != ["pr"]:
+        # The value can hold the command itself, flags and all
+        # (`gh -R {o/r,pr,close,12,-d}`, `gh -R {o/r,auth} token`).
+        yield Finding(
+            "severe",
+            "a -R/--repo value the shell expands, before the command, can hold the"
+            " command itself; put -R after it",
+        )
+    elif args[:1] == ["api"]:
         yield from _gh_api(args[1:])
-    elif pr_args is not None and pr_args[:1] == ["merge"] and "--admin" in args:
+    elif args[:2] == ["pr", "merge"] and "--admin" in args:
         yield Finding("severe", "gh pr merge --admin skips the merge queue and branch protection")
-    elif pr_args is not None and _gh_close_deletes_branch(pr_args, guessed):
+    elif args[:1] == ["pr"] and _gh_close_deletes_branch(args[1:]):
         yield Finding("severe", "gh pr close --delete-branch deletes the branch on GitHub too")
     elif args[:2] == ["repo", "delete"]:
         yield Finding("severe", "gh repo delete removes the repository")
@@ -1667,15 +1670,14 @@ def _gh_without_repo(args):
 SHELL_SPLITS = "{$`"
 
 
-def _gh_close_deletes_branch(args, guessed=False):
+def _gh_close_deletes_branch(args):
     """Whether `gh pr ... close` (the words after `pr`, -R/--repo allowed
     before the verb) may delete the branch: -d or --delete-branch anywhere,
     whatever value follows (gh takes the last, and a false one is rare
     enough to hand off too), or any word with a brace, a variable or a
     command substitution, which the shell may expand into one. A verb the
-    shell expands (`{close,12}`, `$verb`) counts as close, and so does any
-    verb when `pr` itself was guessed (an expanded -R value). A pull
-    request named by a branch or URL holding "delete-branch" is no option.
+    shell expands (`{close,12}`, `$verb`) counts as close. A pull request
+    named by a branch or URL holding "delete-branch" is no option.
     -c/--comment and -R/--repo take a value (the next word, or the rest of
     a short cluster), skipped to find the verb but searched all the same,
     a short cluster letter by letter, since a quoted value the parser
@@ -1700,7 +1702,7 @@ def _gh_close_deletes_branch(args, guessed=False):
                 opts.append("-" + char)
         elif not verb and not arg.startswith("-"):
             verb = arg
-    return (verb == "close" or guessed or _expands([verb])) and any(
+    return (verb == "close" or _expands([verb])) and any(
         o == "-d" or o.startswith("--delete-branch") or any(c in o for c in SHELL_SPLITS)
         for o in opts
     )

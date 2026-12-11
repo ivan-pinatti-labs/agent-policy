@@ -207,7 +207,9 @@ A new tool gets its own file.
 - **GitHub CLI:** reads and the pull request flow are allowed, up to
   `gh pr merge --auto`. Closing an issue or a pull request, repository
   settings, secrets, releases, gists and any non GET `gh api` call ask.
-  `--admin` merges and `gh pr close --delete-branch` are handed off.
+  `--admin` merges and `gh pr close --delete-branch` are handed off, and
+  so is a `-R` value the shell expands before the command (`gh -R $REPO
+  issue list`), which could hold the command itself; put `-R` after it.
 - **Containers:**
   - rootless podman builds, pulls, runs, execs and stops without asking,
     and the guard asks when a run widens its access;

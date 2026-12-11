@@ -654,12 +654,16 @@ expect = "none"
 [[case]]
 command = "gh -R o/r"
 expect = "none"
-# A -R value the shell expands may hold `pr` and the verb too.
+# A -R value the shell expands, before the command, may hold the command
+# itself, flags and all: handed off unless `pr` follows it.
 [[case]]
 command = "gh -R {o/r,pr} close 12 -d"
 expect = "deny"
 [[case]]
 command = "gh -R {o/r,pr,close} 12 -d"
+expect = "deny"
+[[case]]
+command = "gh -R {o/r,pr,close,12,-d}"
 expect = "deny"
 [[case]]
 command = "gh --repo=$REPO close 12 --delete-branch"
@@ -668,7 +672,16 @@ expect = "deny"
 command = "gh -R {o/r,pr} merge 12 --admin"
 expect = "deny"
 [[case]]
+command = "gh -R {o/r,auth} token"
+expect = "deny"
+[[case]]
 command = "gh -R {o/r,pr} view 12"
+expect = "deny"
+[[case]]
+command = "gh -R $REPO issue list"
+expect = "deny"  # write -R after the command
+[[case]]
+command = "gh issue list -R $REPO"
 expect = "none"
 [[case]]
 command = "gh -R $REPO pr close 12 -d"
