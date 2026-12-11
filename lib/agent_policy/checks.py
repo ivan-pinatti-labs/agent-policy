@@ -1678,7 +1678,8 @@ def _gh_close_deletes_branch(args):
     whatever value follows (gh takes the last, and a false one is rare
     enough to hand off too), or any word with a brace, a variable or a
     command substitution, or a glob outside an option value or in a value
-    holding no space, which the shell may expand into one. A verb the
+    holding no space or a bracket, which the shell may expand into one. A
+    verb the
     shell expands (`{close,12}`, `$verb`) counts as close. A pull request
     named by a branch or URL holding "delete-branch" is no option.
     -c/--comment and -R/--repo take a value (the next word, or the rest of
@@ -1695,7 +1696,7 @@ def _gh_close_deletes_branch(args):
             skip = False
             if _short_cluster(arg):
                 opts.extend("-" + char for char in arg[1:])
-            if " " not in arg:
+            if " " not in arg or "[" in arg:
                 plain.append(arg)
         elif arg in ("--comment", "--repo"):
             skip = True
@@ -1719,7 +1720,10 @@ def _gh_close_deletes_branch(args):
     # asking a question is common. A value holding no space is read like a
     # word of its own, since an unquoted glob there (`--comment *`) can
     # expand into several words, -d among them; so is the part of a short
-    # cluster before the letter taking a value (`-?cWhy` to `-dcWhy`).
+    # cluster before the letter taking a value (`-?cWhy` to `-dcWhy`). A
+    # space outside a bracket only matches names holding one, never -d, but
+    # an escaped one inside a bracket is one choice among others
+    # (`[-d\ ]*`), so a value with a bracket is read whatever it holds.
     return (verb == "close" or _expands([verb])) and (
         any(
             o == "-d" or o.startswith("--delete-branch") or any(c in o for c in SHELL_SPLITS)

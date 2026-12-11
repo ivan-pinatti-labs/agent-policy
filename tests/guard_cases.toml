@@ -733,6 +733,12 @@ expect = "deny"  # files named --aaa and -d would give the comment --aaa, then -
 command = "gh pr close 12 -c *"
 expect = "deny"
 [[case]]
+command = 'gh pr close 12 --comment [-d\ ]*'
+expect = "deny"  # the escaped space is one choice in the bracket, -d another
+[[case]]
+command = "gh pr close 12 --comment '[WIP] Why? See #13'"
+expect = "deny"  # quoted, but the parser keeps no quotes
+[[case]]
 command = "gh pr close 12 -R o/r*"
 expect = "deny"
 [[case]]
