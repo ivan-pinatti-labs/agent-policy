@@ -155,6 +155,20 @@ class QuotedOperators(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual([(["echo", ">", "x"], [])], self.parsed(line))
 
+    def test_a_process_substitution_is_one_word(self):
+        self.assertEqual(
+            [
+                (["diff", "/dev/fd/63", "/dev/fd/63", "-u"], []),
+                (["sort", "a"], []),
+                (["cat", "b", "/dev/fd/63"], []),
+                (["echo", "c"], []),
+            ],
+            self.parsed("diff <(sort a) <(cat b <(echo c)) -u"),
+        )
+        self.assertEqual([(["echo", "<(x)"], [])], self.parsed("echo '<(x)'"))
+        # One that never closes is left to the lexer, as before.
+        self.assertEqual([(["cat", "x"], [("<", "(")])], self.parsed("cat <( x"))
+
     def test_a_watch_inside_a_substitution_gets_the_line_variables(self):
         self.assertIn(
             (["echo"], [(">", "/tmp/p")]), self.parsed("P=/tmp/p; x=$(watch echo '>' $P)")

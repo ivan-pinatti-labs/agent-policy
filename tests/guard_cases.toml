@@ -1429,6 +1429,27 @@ expect = "deny"  # the $'...' string ends where bash ends it, before the redirec
 command = "echo ';' ; git push --force origin x"
 expect = "deny"  # a private use character in the line takes no stand in's place
 [[case]]
+command = "watch 'LABEL=x; echo hi > ~/.bashrc'"
+expect = "deny"  # the flat words are only an assignment, sh -c runs both
+[[case]]
+command = "watch -q 2 git push --force origin x"
+expect = "deny"
+[[case]]
+command = "watch -tn 5 git push --force origin x"
+expect = "deny"
+[[case]]
+command = "watch --int 5 git push --force origin x"
+expect = "deny"
+[[case]]
+command = "watch --ex echo '>' ~/.bashrc"
+expect = "none"  # getopt takes --ex as --exec
+[[case]]
+command = "gh pr close 12 --comment <(printf why) -d"
+expect = "deny"  # <(...) is one word, so -d is still gh's
+[[case]]
+command = "diff <(sort a) <(cat ~/.ssh/id_ed25519)"
+expect = "deny"  # each command in a process substitution is read
+[[case]]
 command = "gh pr -R $ARGS"
 expect = "deny"  # the expanded value may hold close, a pull request and -d
 [[case]]

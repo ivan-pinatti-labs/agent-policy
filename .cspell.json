@@ -3,6 +3,8 @@
   "language": "en",
   "ignorePaths": [".secrets.baseline"],
   "words": [
+    "equexit",
+    "getopt",
     "appconfig",
     "appconfigdata",
     "iotwireless",

@@ -51,7 +51,7 @@ WRAPPERS = {
         "--arg-file",
         "--replace",
     },
-    "watch": {"-n", "--interval"},
+    "watch": {"-n", "--interval", "-q", "--equexit"},
     "flock": {"-w", "--timeout", "-E", "--conflict-exit-code"},
     "env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
 }
@@ -59,9 +59,10 @@ WRAPPERS = {
 # quoted operator works as one again, unless an option (matched here) makes
 # them run it as given.
 # cspell:disable-next-line
-# watch's -x runs the words as given; in a short cluster, a letter after -d
-# or -n is their value instead.
-SHELL_WRAPPERS = {"watch": re.compile(r"--exec$|-[A-Za-ce-mo-z]*x")}
+# watch's -x runs the words as given, and so does --exec, which getopt also
+# takes as --ex or --exe; in a short cluster, a letter after -d, -n or -q is
+# their value instead.
+SHELL_WRAPPERS = {"watch": re.compile(r"--ex(?:ec?)?$|-[A-Za-ce-mo-pr-z]*x")}
 NEVER = re.compile(r"(?!)")
 # Wrappers followed by one positional argument before the command.
 WRAPPER_POSITIONAL = {"timeout": 1, "flock": 1}
@@ -312,6 +313,34 @@ def _unmask(token, table):
     return Quoted(text) if text != token else text
 
 
+# The start of a process substitution, `<(...)` or `>(...)`: not a redirect,
+# nor the start of a subshell.
+PROCESS_SUBSTITUTION = re.compile(r"(?<![<>])[<>]\(")
+PAREN_DEPTH = {"(": 1, ")": -1}
+
+
+def _process_substitutions(text):
+    """`text` with each process substitution read as bash passes it, one
+    word (a /dev/fd path), and its command moved after the line, where it
+    is read as a command of its own. One that never closes is left as it
+    is. Quoted parentheses are masked already, so every one here counts."""
+    done, pending = [], [text]
+    while pending:
+        part, out, i = pending.pop(0), [], 0
+        while match := PROCESS_SUBSTITUTION.search(part, i):
+            depth, j = 1, match.end()
+            while j < len(part) and depth:
+                depth += PAREN_DEPTH.get(part[j], 0)
+                j += 1
+            if depth:
+                break
+            out.append(part[i : match.start()] + " /dev/fd/63 ")
+            pending.append(part[match.end() : j - 1])
+            i = j
+        done.append("".join(out) + part[i:])
+    return " ; ".join(done)
+
+
 def _tokens(text):
     text, masked = _mask(text)
     table = str.maketrans({stand_in: char for char, stand_in in masked.items()})
@@ -323,6 +352,7 @@ def _tokens(text):
     text = text.replace("&>>", ">>").replace("&>", ">")
     text = re.sub(r">&(?=\s*[^\s\d-])", ">", text)
     text = CONTINUATION.sub(r"\1", text).replace("\n", " ; ")
+    text = _process_substitutions(text)
     lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
     lexer.whitespace_split = True
     lexer.commenters = ""
@@ -330,6 +360,17 @@ def _tokens(text):
         return [_unmask(token, table) for token in lexer]
     except ValueError as err:
         raise ParseError(str(err)) from err
+
+
+def _takes_value(flag, takes_value):
+    """Whether a wrapper's option takes the next word as its value: one of
+    `takes_value`, a long one abbreviated as getopt allows (`--int`), or a
+    short cluster ending in one (`-tn`)."""
+    if flag in takes_value:
+        return True
+    if flag.startswith("--"):
+        return "=" not in flag and any(v.startswith(flag) for v in takes_value)
+    return len(flag) > 2 and "-" + flag[-1] in takes_value
 
 
 def _unwrap(words):
@@ -366,7 +407,7 @@ def _unwrap(words):
             while words and words[0].startswith("-") and words[0] != "--":
                 flag = words.pop(0)
                 execs = execs or bool(SHELL_WRAPPERS.get(head, NEVER).match(flag))
-                if flag in takes_value and words:
+                if _takes_value(flag, takes_value) and words:
                     words.pop(0)
             if words and words[0] == "--":
                 words.pop(0)
@@ -454,8 +495,8 @@ def segments(command, cwd=None, _depth=0, _known=None, partial=False):
         plain, redirects = _split_redirects(tokens)
         words, env, wrapped, joined = _unwrap(plain)
         if not (words or redirects):
-            continue
-        if variables:
+            expanded = []
+        elif variables:
             expanded = variables.expand(i, words, env, redirects)
         elif _known:
             expanded = [_substitute(_known, words, env, redirects)]
