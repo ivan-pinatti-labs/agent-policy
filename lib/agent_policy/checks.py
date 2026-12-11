@@ -1687,10 +1687,13 @@ def _gh_close_deletes_branch(args):
     a short cluster letter by letter, since a word the guard takes for a
     value when gh does not would hide a flag in it; after `--` come only
     pull requests."""
-    opts, plain, verb, skip = [], [], "", False
+    opts, plain, verb, skip, hidden = [], [], "", False, False
     for arg in args:
         if not skip and arg == "--":
             break
+        # An option or value before the verb that the shell expands may
+        # hold the verb itself (`gh pr -R $ARGS`).
+        hidden = hidden or (not verb and (skip or arg.startswith("-")) and _expands([arg]))
         opts.append(arg)
         if skip:
             skip = False
@@ -1724,7 +1727,7 @@ def _gh_close_deletes_branch(args):
     # space outside a bracket only matches names holding one, never -d, but
     # an escaped one inside a bracket is one choice among others
     # (`[-d\ ]*`), so a value with a bracket is read whatever it holds.
-    return (verb == "close" or _expands([verb])) and (
+    return (verb == "close" or _expands([verb]) or hidden) and (
         any(
             o == "-d" or o.startswith("--delete-branch") or any(c in o for c in SHELL_SPLITS)
             for o in opts

@@ -249,9 +249,9 @@ write:
    the name, so its body is judged and the name is not.
 5. `bash -c '...'`, `sh -c '...'` and `eval '...'` are read again as
    command lines, and so is what `watch` hands to `sh -c` (its words
-   joined, unless `-x` runs them as given), where a quoted operator is one
-   again. A `$'...'` string holding `\'` cannot be read, since bash and
-   `shlex` end it in different places.
+   joined, with the line's variables in them, unless `-x` runs them as
+   given), where a quoted operator is one again. A `$'...'` string ends
+   where bash ends it, at the first quote no backslash escapes.
 6. A variable the line itself sets is replaced by its value where that
    value is certain, so `S=/tmp/x; grep y $S/out` is judged as
    `grep y /tmp/x/out` rather than asked about. The rule is that the

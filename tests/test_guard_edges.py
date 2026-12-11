@@ -19,7 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
 
-from agent_policy import containers
+from agent_policy import containers, shell
 from agent_policy.checks import _expansion_sets, evaluate
 from agent_policy.shell import ParseError, segments
 
@@ -121,21 +121,44 @@ class QuotedOperators(unittest.TestCase):
         self.assertEqual([(["echo", 'a">b'], [])], self.parsed('echo "a\\">b"'))
         self.assertEqual([(["echo", "a\\"], [(">", "b")])], self.parsed('echo "a\\\\">b'))
 
-    def test_a_reserved_character_cannot_be_read(self):
-        with self.assertRaises(ParseError):
-            list(segments("echo \ue000"))
+    def test_stand_ins_the_line_already_holds_are_not_used(self):
+        # A private use character in the line stays itself, and the quoted
+        # operator beside it is still text.
+        self.assertEqual([(["echo", "\ue000"], [(">", "x")])], self.parsed("echo \ue000 >x"))
+        self.assertEqual([(["echo", "\ue000>"], [])], self.parsed("echo '\ue000>'"))
+        with mock.patch.object(shell, "STAND_IN_BLOCKS", range(0xE000, 0xE001)):
+            # No block left: nothing is swapped, as before quotes were read.
+            self.assertEqual([(["echo", "\ue000"], [(">", "x")])], self.parsed("echo '>x' \ue000"))
 
-    def test_an_escaped_quote_in_an_ansi_c_string_cannot_be_read(self):
-        with self.assertRaises(ParseError):
-            list(segments("echo $'\\'' >x #'"))
+    def test_an_ansi_c_string_ends_where_bash_ends_it(self):
+        self.assertEqual([(["echo", "$\\'"], [(">", "x")])], self.parsed("echo $'\\'' >x"))
+        self.assertEqual([(["echo", "$a;b"], [])], self.parsed("echo $'a;b'"))
         self.assertEqual([(["echo", "$a\\nb"], [(">", "x")])], self.parsed("echo $'a\\nb' >x"))
+        with self.assertRaises(ParseError):
+            list(segments("echo $'a\\'"))
 
     def test_watch_hands_its_line_to_a_shell(self):
         self.assertIn((["echo"], [(">", "x")]), self.parsed("watch echo '>' x"))
         self.assertIn((["rm", "y"], []), self.parsed("watch -t -n 5 -- echo \\; rm y"))
-        for line in ("watch -x echo '>' x", "watch --exec echo '>' x", "watch -tx echo '>' x"):
+        self.assertIn((["echo"], [(">", "/tmp/p")]), self.parsed("P=/tmp/p; watch echo '>' $P"))
+        self.assertIn(
+            (["echo"], [(">", "/tmp/p")]),
+            self.parsed("for P in /tmp/p; do watch echo '>' $P; done"),
+        )
+        self.assertIn((["git", "status"], []), self.parsed("watch -d git status"))
+        for line in (
+            "watch -x echo '>' x",
+            "watch --exec echo '>' x",
+            "watch -tx echo '>' x",
+            "watch -xd echo '>' x",
+        ):
             with self.subTest(line=line):
                 self.assertEqual([(["echo", ">", "x"], [])], self.parsed(line))
+
+    def test_a_watch_inside_a_substitution_gets_the_line_variables(self):
+        self.assertIn(
+            (["echo"], [(">", "/tmp/p")]), self.parsed("P=/tmp/p; x=$(watch echo '>' $P)")
+        )
 
 
 class EngineInspect(unittest.TestCase):

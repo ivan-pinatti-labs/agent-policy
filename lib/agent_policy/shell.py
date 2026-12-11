@@ -51,7 +51,7 @@ WRAPPERS = {
         "--arg-file",
         "--replace",
     },
-    "watch": {"-n", "--interval", "-d"},
+    "watch": {"-n", "--interval"},
     "flock": {"-w", "--timeout", "-E", "--conflict-exit-code"},
     "env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
 }
@@ -59,7 +59,9 @@ WRAPPERS = {
 # quoted operator works as one again, unless an option (matched here) makes
 # them run it as given.
 # cspell:disable-next-line
-SHELL_WRAPPERS = {"watch": re.compile(r"--exec|-[bcCeghpqrtw]*x[bcCeghpqrtwx]*")}
+# watch's -x runs the words as given; in a short cluster, a letter after -d
+# or -n is their value instead.
+SHELL_WRAPPERS = {"watch": re.compile(r"--exec$|-[A-Za-ce-mo-z]*x")}
 NEVER = re.compile(r"(?!)")
 # Wrappers followed by one positional argument before the command.
 WRAPPER_POSITIONAL = {"timeout": 1, "flock": 1}
@@ -226,13 +228,12 @@ def _drop_duplication(match, text):
     return ">/dev/null"
 
 
-# Operator and redirection characters, each with a stand in from Unicode's
-# private use area that they are swapped for while quoted (see _mask).
-SHELL_SYMBOLS = ";&|()<>"
-MASKED = {char: chr(0xE000 + i) for i, char in enumerate(SHELL_SYMBOLS)}
-UNMASKED = str.maketrans({stand_in: char for char, stand_in in MASKED.items()})
-# An ANSI-C string (`$'...'`) holding `\'`, up to that escaped quote.
-ANSI_C_ESCAPED_QUOTE = re.compile(r"\$'(?:[^'\\]|\\[^'])*\\'")
+# Operator and redirection characters, and the single quote, which _mask
+# swaps for stand ins while they are quoted or escaped.
+SHELL_SYMBOLS = ";&|()<>'"
+# Where the stand ins come from: Unicode's private use areas, in blocks of
+# one per symbol, the first block none of whose characters the line holds.
+STAND_IN_BLOCKS = range(0xE000, 0x10FFFD - len(SHELL_SYMBOLS), len(SHELL_SYMBOLS))
 
 
 class Quoted(str):
@@ -241,23 +242,54 @@ class Quoted(str):
     redirection, however it reads once its quotes are gone."""
 
 
+def _stand_ins(text):
+    """{symbol: stand in} for `text`, from a block it holds none of; empty,
+    so nothing is swapped, in the unlikely case every block is in use."""
+    held = {ord(char) for char in text if ord(char) >= STAND_IN_BLOCKS.start}
+    for base in STAND_IN_BLOCKS:
+        if held.isdisjoint(range(base, base + len(SHELL_SYMBOLS))):
+            return {char: chr(base + i) for i, char in enumerate(SHELL_SYMBOLS)}
+    return {}
+
+
+def _ansi_c_end(text, i):
+    """Where the `$'...'` string at `i` ends as bash reads it, at the first
+    quote no backslash escapes; None when it never ends."""
+    j = i + 2
+    while j < len(text):
+        if text[j] == "\\":
+            j += 2
+        elif text[j] == "'":
+            return j
+        else:
+            j += 1
+    return None
+
+
 def _mask(text):
-    """`text` with every quoted or escaped operator or redirection character
-    swapped for its stand in, so neither the rewrites in _tokens nor the
-    lexer reads it as one. Quotes are found as shlex finds them in posix
-    mode: nothing escapes inside single quotes, and a backslash inside
-    double quotes escapes only `"` and itself."""
-    if any(stand_in in text for stand_in in MASKED.values()):
-        raise ParseError("the line holds a character the parser reserves")
+    """(text, stand ins): `text` with every quoted or escaped operator or
+    redirection character swapped for its stand in, so neither the rewrites
+    in _tokens nor the lexer reads it as one. Quotes are found as shlex
+    finds them in posix mode (nothing escapes inside single quotes, and a
+    backslash inside double quotes escapes only `"` and itself), except a
+    `$'...'` string, which ends where bash ends it: a quote escaped inside
+    it is swapped too, so shlex does not end the string there."""
+    masked = _stand_ins(text)
+    if not masked:
+        return text, masked
     out, quote, i = [], None, 0
     while i < len(text):
         char = text[i]
-        if quote is None and text.startswith("$'", i) and ANSI_C_ESCAPED_QUOTE.match(text, i):
-            # bash ends `$'...'` at the first quote no backslash escapes,
-            # shlex at the first quote: the two would part ways.
-            raise ParseError("a $'...' string holding an escaped quote cannot be read")
+        if quote is None and text.startswith("$'", i):
+            end = _ansi_c_end(text, i)
+            if end is None:
+                raise ParseError("No closing quotation")
+            body = "".join(masked.get(c, c) for c in text[i + 2 : end])
+            out.append("$'" + body + "'")
+            i = end + 1
+            continue
         if quote is None and char == "\\" and i + 1 < len(text):
-            out.append(char + MASKED.get(text[i + 1], text[i + 1]))
+            out.append(char + masked.get(text[i + 1], text[i + 1]))
             i += 2
             continue
         if quote == '"' and char == "\\" and text[i + 1 : i + 2] in ('"', "\\"):
@@ -269,19 +301,20 @@ def _mask(text):
         elif char == quote:
             quote = None
         elif quote is not None:
-            char = MASKED.get(char, char)
+            char = masked.get(char, char)
         out.append(char)
         i += 1
-    return "".join(out)
+    return "".join(out), masked
 
 
-def _unmask(token):
-    text = token.translate(UNMASKED)
+def _unmask(token, table):
+    text = token.translate(table)
     return Quoted(text) if text != token else text
 
 
 def _tokens(text):
-    text = _mask(text)
+    text, masked = _mask(text)
+    table = str.maketrans({stand_in: char for char, stand_in in masked.items()})
     text = FD_NUMBER.sub("", text)
     # Redirections that contain & would otherwise read as the & operator.
     text = DUP_REDIRECT.sub(lambda m: _drop_duplication(m, text), text)
@@ -294,15 +327,15 @@ def _tokens(text):
     lexer.whitespace_split = True
     lexer.commenters = ""
     try:
-        return [_unmask(token) for token in lexer]
+        return [_unmask(token, table) for token in lexer]
     except ValueError as err:
         raise ParseError(str(err)) from err
 
 
 def _unwrap(words):
     """Drop leading reserved words, assignments and wrappers; return
-    (words, env, wrapped, joined): joined is the line a wrapper hands to a
-    shell (SHELL_WRAPPERS), or None."""
+    (words, env, wrapped, joined): joined is the words a wrapper joins and
+    hands to a shell (SHELL_WRAPPERS), or None."""
     env, wrapped, joined = {}, False, None
     words = list(words)
     changed = True
@@ -332,7 +365,7 @@ def _unwrap(words):
             execs = False
             while words and words[0].startswith("-") and words[0] != "--":
                 flag = words.pop(0)
-                execs = execs or bool(SHELL_WRAPPERS.get(head, NEVER).fullmatch(flag))
+                execs = execs or bool(SHELL_WRAPPERS.get(head, NEVER).match(flag))
                 if flag in takes_value and words:
                     words.pop(0)
             if words and words[0] == "--":
@@ -341,7 +374,7 @@ def _unwrap(words):
                 if words:
                     words.pop(0)
             if head in SHELL_WRAPPERS and not execs and joined is None:
-                joined = " ".join(words)
+                joined = list(words)
             changed = True
     return words, env, wrapped, joined
 
@@ -434,9 +467,16 @@ def segments(command, cwd=None, _depth=0, _known=None, partial=False):
             nested = _nested_script(seg)
             if nested is not None:
                 yield from segments(nested, _depth=_depth + 1, partial=partial)
-        if joined is not None:
-            # The shell reads the joined line again, quoted operators and all.
-            yield from segments(joined, _depth=_depth + 1, partial=partial)
+        if joined is None:
+            continue
+        # The shell reads the joined line again, quoted operators and all,
+        # with the line's own variables in it as they are in any word.
+        if variables:
+            lines_run = [w for w, _, _ in variables.expand(i, joined, {}, [])]
+        else:
+            lines_run = [_substitute(_known or {}, joined, {}, [])[0]]
+        for words in lines_run:
+            yield from segments(" ".join(words), _depth=_depth + 1, partial=partial)
 
 
 def _nested_script(seg):

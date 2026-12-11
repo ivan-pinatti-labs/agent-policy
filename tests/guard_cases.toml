@@ -1411,8 +1411,29 @@ expect = "deny"
 command = "watch -x echo '>' ~/.bashrc"
 expect = "none"  # -x runs echo as given, so ">" stays text
 [[case]]
-command = "echo $'\\'' >~/.bashrc #'"
-expect = "ask"  # bash and the parser end the $'...' string in different places
+command = "watch -xd echo '>' ~/.bashrc"
+expect = "none"
+[[case]]
+command = "watch -dx echo '>' ~/.bashrc"
+expect = "deny"  # -dx is -d with the value x, so the line goes to sh -c
+[[case]]
+command = "watch -d git push --force origin x"
+expect = "deny"  # -d takes no word after it as its value
+[[case]]
+command = "P=/home/user/.bashrc; watch echo '>' \"$P\""
+expect = "deny"
+[[case]]
+command = "echo $'\\'' >~/.bashrc"
+expect = "deny"  # the $'...' string ends where bash ends it, before the redirect
+[[case]]
+command = "echo ';' ; git push --force origin x"
+expect = "deny"  # a private use character in the line takes no stand in's place
+[[case]]
+command = "gh pr -R $ARGS"
+expect = "deny"  # the expanded value may hold close, a pull request and -d
+[[case]]
+command = "gh pr -R o/r close 12"
+expect = "none"
 
 # agent-policy's own backups hold byte-for-byte copies of policy files
 [[case]]
