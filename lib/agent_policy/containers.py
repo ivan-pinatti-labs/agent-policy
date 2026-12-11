@@ -168,9 +168,8 @@ def _exempt(path, rel, reading, writing, transcript):
 
 def memory_note_file(path, home):
     """Whether `path` (absolute) is a `.md` memory note in a Claude Code
-    profile folder: a file the agent's own editor tool may write."""
-    if not under(path, home) or path == home:
-        return False
+    profile folder: a file the agent's own editor tool may write. A path
+    outside `home` starts its relative form with `..`, no profile folder."""
     rel = os.path.relpath(path, home)
     top = rel.split(os.sep, 1)[0]
     return any(top.startswith(p) for p in CREDENTIAL_PREFIXES) and _exempt(

@@ -778,6 +778,22 @@ command = "sed --in-place --expression s/a/b/ ~/.claude/projects/p/memory/n.md"
 expect = "deny"
 instead = true
 [[case]]
+command = "sed --quiet -i --expression=s/a/b/ -- ~/.claude/projects/p/memory/n.md"
+expect = "deny"
+instead = true
+[[case]]
+command = "sed -c -i s/a/b/ ~/.claude/projects/p/memory/n.md"
+expect = "deny"
+instead = false
+[[case]]
+command = "sed -i s/a/b/ ~/.ssh/config"
+expect = "deny"
+instead = false
+[[case]]
+command = "sed -i s/a/b/ /tmp/id_rsa"
+expect = "deny"
+instead = false
+[[case]]
 command = "sed -i s/a/b/ ~/.claude/projects/p/memory/*.md"
 expect = "deny"
 instead = false
