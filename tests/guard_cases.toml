@@ -530,7 +530,37 @@ command = "gh pr close 12 --delete-branch=true"
 expect = "deny"
 [[case]]
 command = "gh pr close 12 --delete-branch=false"
+expect = "deny"  # a false value is handed off too: gh takes the last one
+[[case]]
+command = "gh pr close 12 --delete-branch=false -d"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 -d=false"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 --{delete-branch,comment=done}"
+expect = "deny"  # the shell expands the brace into --delete-branch
+[[case]]
+command = "gh pr --repo=o/r close 12 -d"
+expect = "deny"
+[[case]]
+command = "gh pr -R o/r close 12 --delete-branch"
+expect = "deny"
+[[case]]
+command = "gh pr -R o/r close 12"
 expect = "none"
+[[case]]
+command = "gh pr close 12 --comment='use --delete-branch next time'"
+expect = "none"
+[[case]]
+command = "gh pr merge 12 --auto -d"
+expect = "none"  # merging then deleting the branch is the flow
+[[case]]
+command = "gh pr view -d"
+expect = "none"
+[[case]]
+command = "gh pr --help -d"
+expect = "none"  # no verb at all
 [[case]]
 command = "gh pr close 12 -dc done"
 expect = "deny"

@@ -1627,7 +1627,7 @@ def _gh(seg, ctx):
         yield from _gh_api(args[1:])
     elif args[:2] == ["pr", "merge"] and "--admin" in args:
         yield Finding("severe", "gh pr merge --admin skips the merge queue and branch protection")
-    elif args[:2] == ["pr", "close"] and _gh_close_deletes_branch(args[2:]):
+    elif args[:1] == ["pr"] and _gh_close_deletes_branch(args[1:]):
         yield Finding("severe", "gh pr close --delete-branch deletes the branch on GitHub too")
     elif args[:2] == ["repo", "delete"]:
         yield Finding("severe", "gh repo delete removes the repository")
@@ -1640,27 +1640,33 @@ def _gh(seg, ctx):
 
 
 def _gh_close_deletes_branch(args):
-    """Whether `gh pr close` is given -d/--delete-branch, read as gh reads
-    its options: -c/--comment and -R/--repo take a value (the next word, or
-    the rest of a short cluster), and -d may sit in a cluster before one."""
-    skip = False
+    """Whether `gh pr ... close` (the words after `pr`, -R/--repo allowed
+    before the verb) may delete the branch: -d or --delete-branch anywhere,
+    whatever value follows (gh takes the last, and a false one is rare
+    enough to hand off too), or a word naming delete-branch that the shell
+    may expand into it (a brace). -c/--comment and -R/--repo take a value
+    (the next word, or the rest of a short cluster); after `--` come only
+    pull requests."""
+    words, skip = [], False
     for arg in args:
         if skip:
             skip = False
         elif arg == "--":
-            return False
+            break
         elif arg in ("--comment", "--repo"):
             skip = True
-        elif arg == "--delete-branch" or arg.startswith("--delete-branch="):
-            return arg.partition("=")[2].lower() not in ("false", "0")
+        elif arg.startswith(("--comment=", "--repo=")):
+            pass
         elif _short_cluster(arg):
             for i, char in enumerate(arg[1:], 1):
-                if char == "d":
-                    return True
                 if char in "cR":
                     skip = i == len(arg) - 1
                     break
-    return False
+                words.append("-" + char)
+        else:
+            words.append(arg)
+    verb = next((w for w in words if not w.startswith("-")), "")
+    return verb == "close" and any(w == "-d" or "delete-branch" in w for w in words)
 
 
 GH_FIELD_FLAGS = ("-f", "-F", "--field", "--raw-field", "--input")
