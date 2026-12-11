@@ -1646,29 +1646,29 @@ def _gh_close_deletes_branch(args):
     enough to hand off too), or any word with a brace, which the shell may
     expand into one. A pull request named by a branch or URL holding
     "delete-branch" is no option. -c/--comment and -R/--repo take a value
-    (the next word, or the rest of a short cluster); after `--` come only
-    pull requests."""
-    words, skip = [], False
+    (the next word, or the rest of a short cluster), skipped to find the
+    verb but searched all the same, since a quoted value the parser misreads
+    (a comment starting with `>`) would hand its flag to the one before;
+    after `--` come only pull requests."""
+    opts, verb, skip = [], "", False
     for arg in args:
+        if not skip and arg == "--":
+            break
+        opts.append(arg)
         if skip:
             skip = False
-        elif arg == "--":
-            break
         elif arg in ("--comment", "--repo"):
             skip = True
-        elif arg.startswith(("--comment=", "--repo=")):
-            pass
         elif _short_cluster(arg):
             for i, char in enumerate(arg[1:], 1):
                 if char in "cR":
                     skip = i == len(arg) - 1
                     break
-                words.append("-" + char)
-        else:
-            words.append(arg)
-    verb = next((w for w in words if not w.startswith("-")), "")
+                opts.append("-" + char)
+        elif not verb and not arg.startswith("-"):
+            verb = arg
     return verb == "close" and any(
-        w == "-d" or w.startswith("--delete-branch") or "{" in w for w in words
+        o == "-d" or o.startswith("--delete-branch") or "{" in o for o in opts
     )
 
 
