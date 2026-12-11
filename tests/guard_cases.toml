@@ -712,6 +712,12 @@ expect = "deny"
 command = "gh pr close 12 --comment 'Superseded? See #13'"
 expect = "none"  # a glob in an option value is left alone
 [[case]]
+command = "gh pr close 12 --comment='Why?'"
+expect = "none"  # every name an attached glob expands to starts --comment=
+[[case]]
+command = "gh pr close 12 --repo=o/r*"
+expect = "none"
+[[case]]
 command = "gh pr close 12 --comment='Why? See #13'"
 expect = "none"
 [[case]]

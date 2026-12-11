@@ -215,9 +215,11 @@ A new tool gets its own file.
   quoted comment, since the guard cannot see quotes), or a glob outside an
   option value or in a value holding no space or a bracket (`--comment *`,
   `-?cWhy`, `--comment [-d\ ]*`, so a comment `'[WIP] Why?'` is handed off too):
-  any of these could expand into `--delete-branch`. Words after `--` name
-  pull requests to gh, never options, so they are not searched
-  (`gh pr close -- "$branch"`).
+  any of these could expand into `--delete-branch`. A glob in a value
+  attached with `=` (`--comment='Why?'`, `--repo=o/r*`) is not searched:
+  every name it can expand to starts with the option itself, so it can
+  only ever be that option's value. Words after `--` name pull requests to
+  gh, never options, so they are not searched (`gh pr close -- "$branch"`).
 - **Containers:**
   - rootless podman builds, pulls, runs, execs and stops without asking,
     and the guard asks when a run widens its access;
