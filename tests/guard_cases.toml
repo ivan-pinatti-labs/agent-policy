@@ -724,6 +724,21 @@ expect = "deny"  # a file named --delete-branch would match
 command = "gh pr close 12 -?"
 expect = "deny"
 [[case]]
+command = "gh pr close 12 -?cWhy"
+expect = "deny"  # a file named -dcWhy would match
+[[case]]
+command = "gh pr close 12 --comment *"
+expect = "deny"  # files named --aaa and -d would give the comment --aaa, then -d
+[[case]]
+command = "gh pr close 12 -c *"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 -R o/r*"
+expect = "deny"
+[[case]]
+command = "gh pr close -- \"$branch\""
+expect = "none"  # after --, gh reads only pull requests
+[[case]]
 command = "gh pr close [1]2"
 expect = "deny"
 [[case]]

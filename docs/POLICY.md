@@ -213,7 +213,10 @@ A new tool gets its own file.
   `gh pr close` is handed off as well when any word in it holds a brace,
   a variable or a command substitution (`-R $REPO` too, and a `$` inside a
   quoted comment, since the guard cannot see quotes), or a glob outside an
-  option value: any of these could expand into `--delete-branch`.
+  option value or in a value holding no space (`--comment *`, `-?cWhy`):
+  any of these could expand into `--delete-branch`. Words after `--` name
+  pull requests to gh, never options, so they are not searched
+  (`gh pr close -- "$branch"`).
 - **Containers:**
   - rootless podman builds, pulls, runs, execs and stops without asking,
     and the guard asks when a run widens its access;
