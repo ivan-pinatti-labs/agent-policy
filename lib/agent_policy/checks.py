@@ -1053,8 +1053,8 @@ def _writer(seg, ctx):
         editable = (
             name == "sed"
             and len(dests) == 1
-            # A glob the shell expands can name several notes.
-            and not any(char in token for char in "*?[")
+            # A glob or a brace expansion can name several notes.
+            and not any(char in token for char in "*?[{")
             and _sed_plain_in_place(args)
             and not os.path.islink(containers.opened_entry(named))
             and not any(containers.under(named, root) for root in ctx["protected"])
@@ -1095,25 +1095,35 @@ EDIT_NOTE = (
 SED_NO_FILE_FLAGS = frozenset(("n", "E", "r", "s", "u", "z"))
 
 
+# One sed substitution and nothing else: `s`, a delimiter, the pattern and
+# the replacement (escapes allowed), and flags that write nothing beyond the
+# file edited (not w, which writes another file, e, which runs the pattern
+# space as a command, nor p, which prints).
+SED_SUBSTITUTION = re.compile(r"s([^\\\n])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[gIiMm0-9]*", re.S)
+
+
 def _sed_plain_in_place(args):
-    """Whether sed edits in place with no backup suffix and no option beyond
-    an expression and a few that change no file (-n, -E, -r, -s, -u, -z): the
-    change Edit makes to the same file. Anything else, a script file (-f) or
-    an option this does not know, is not."""
+    """Whether sed edits in place with no backup suffix, no option beyond an
+    expression and a few that change no file (-n, -E, -r, -s, -u, -z), and a
+    script that is one substitution writing nothing else: the change Edit
+    makes to the same file. Anything else, a script file (-f), another
+    command in the script or an option this does not know, is not."""
     in_place = False
+    scripts, operands = [], []
     words = iter(args)
     for arg in words:
         if arg == "--":
+            operands.extend(words)
             break
         if not arg.startswith("-") or arg == "-":
+            operands.append(arg)
             continue
         if arg.startswith("--"):
-            name = arg.split("=", 1)[0]
+            name, _, value = arg.partition("=")
             if arg == "--in-place":
                 in_place = True
             elif name == "--expression":
-                if "=" not in arg:
-                    next(words, None)
+                scripts.append(value if "=" in arg else next(words, ""))
             elif arg not in ("--regexp-extended", "--quiet", "--silent"):
                 return False
             continue
@@ -1124,12 +1134,13 @@ def _sed_plain_in_place(args):
                 in_place = True
             elif char == "e":
                 # The expression is the rest of the word, or the next one.
-                if not arg[index + 1 :]:
-                    next(words, None)
+                scripts.append(arg[index + 1 :] or next(words, ""))
                 break
             elif char not in SED_NO_FILE_FLAGS:
                 return False
-    return in_place
+    # Without -e, the first operand is the script.
+    scripts = scripts or operands[:1] or [""]
+    return in_place and all(SED_SUBSTITUTION.fullmatch(s) for s in scripts)
 
 
 def _write_finding(path, ctx, note=False, writer=""):

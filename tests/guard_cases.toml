@@ -794,6 +794,30 @@ command = "sed -i s/a/b/ /tmp/id_rsa"
 expect = "deny"
 instead = false
 [[case]]
+command = "sed -i s/a/b/ ~/.claude/projects/p/memory/{a,b}.md"
+expect = "deny"
+instead = false
+[[case]]
+command = "sed -i 's/a/b/;w /tmp/note-copy' ~/.claude/projects/p/memory/n.md"
+expect = "deny"
+instead = false
+[[case]]
+command = "sed -i 's/a/b/w /tmp/note-copy' ~/.claude/projects/p/memory/n.md"
+expect = "deny"
+instead = false
+[[case]]
+command = "sed -i 's/a/b/e' ~/.claude/projects/p/memory/n.md"
+expect = "deny"
+instead = false
+[[case]]
+command = "sed -i -e 's/a/b/' -e '1d' ~/.claude/projects/p/memory/n.md"
+expect = "deny"
+instead = false
+[[case]]
+command = "sed -i 's|a/b|c\\|d|g2' ~/.claude/projects/p/memory/n.md"
+expect = "deny"
+instead = true
+[[case]]
 command = "sed -i s/a/b/ ~/.claude/projects/p/memory/*.md"
 expect = "deny"
 instead = false
