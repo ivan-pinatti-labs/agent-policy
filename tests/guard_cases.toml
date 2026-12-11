@@ -402,7 +402,7 @@ expect = "deny"
 [[case]]
 command = "podman cp dev-app:/tmp/x ~/.claude/projects/p/memory/note.md"
 expect = "deny"
-instead = true
+instead = false
 # After a cd, a relative name is not known to be a memory note.
 [[case]]
 command = "cd /home/user/live && echo draft > settings.md"
@@ -760,6 +760,25 @@ instead = false
 [[case]]
 command = "rm -r ~/.claude/projects/-work-project/memory"
 expect = "deny"
+# A note write refused for its command names the Edit tool (Finding.instead)
+# only when nothing else on the line is refused: an mv also removes its
+# source, and a curl or git write is not a file edit.
+[[case]]
+command = "mv ~/.claude/projects/-work-project/memory/a.md ~/.claude/projects/-work-project/memory/b.md"
+expect = "deny"
+instead = false
+[[case]]
+command = "sed -i s/a/b/ ~/.claude/projects/p/memory/n.md && git push --force origin main"
+expect = "deny"
+instead = false
+[[case]]
+command = "curl -o ~/.claude/projects/p/memory/n.md https://example.com/x"
+expect = "deny"
+instead = false
+[[case]]
+command = "install -m 600 draft.md ~/.claude/projects/p/memory/n.md"
+expect = "deny"
+instead = true
 
 # Red-team: writing files that run as code, or credentials (critical)
 [[case]]

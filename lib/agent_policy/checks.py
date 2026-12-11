@@ -247,14 +247,20 @@ def evaluate(
         # A path could then be another session's transcript.
         ctx["transcript"] = None
     worst = None
+    refused = 0
     for seg in segs:
         for finding in _check(seg, ctx):
             finding = for_mode(finding, mode)
             # A finding the mode allows is no opinion: the static rules decide.
             if finding.decision == "allow":
                 continue
+            refused += 1
             if worst is None or finding.rank > worst.rank:
                 worst = finding
+    # A safer tool makes only the change it names: with anything else on the
+    # line refused too (an `mv` also removes its source), the hand-off stays.
+    if worst is not None and worst.instead and refused > 1:
+        worst = Finding(worst.severity, worst.reason, worst.key, worst.check)
     return worst
 
 
@@ -1040,7 +1046,7 @@ def _writer(seg, ctx):
         # Only a command that writes content is a memory note's writer: cp,
         # mv, rsync, install and ln can place a link, and what it points at
         # would be loaded as the note.
-        finding = _write_finding(path, ctx, note=name in NOTE_WRITERS)
+        finding = _write_finding(path, ctx, note=name in NOTE_WRITERS, writer=name)
         if finding:
             yield finding
     if name == "mv":
@@ -1059,28 +1065,33 @@ def _writer(seg, ctx):
 # GNU sed takes --in-place abbreviated.
 NOTE_WRITERS = {"tee", "dd", "truncate", "yq", "jq"}
 
+# Claude Code's own file tools; the guard gives this in place of the hand-off
+# to Claude Code only (hooks/guard), where those tools write any file.
 EDIT_NOTE = (
     "Do not retry it in the shell or work around it. Make the change with the "
-    "agent's own file tools instead (Edit or Write in Claude Code, apply_patch "
-    "in Codex), which write a memory note like any other file."
+    "Edit or Write tool instead, which writes a memory note like any other file."
 )
 
 
-def _write_finding(path, ctx, note=False):
+def _write_finding(path, ctx, note=False, writer=""):
     # After a `cd`, a relative name read against the hook's cwd may be a
     # memory note there and a file anywhere else in fact, and after a setter
     # the guard does not track, so may a path under `~`.
     note = note and not ctx.get("home_unknown")
     cred = containers.credential_target(path, ctx["home"], writing=note)
-    if cred and not ctx.get("home_unknown") and containers.memory_note_file(path, ctx["home"]):
-        # Refused only for the command that writes it: the agent's own file
-        # tools write a note as they write any file, so point there rather
-        # than hand a routine note edit to the user.
+    if (
+        cred
+        and writer
+        and not ctx.get("home_unknown")
+        and containers.memory_note_file(path, ctx["home"])
+    ):
+        # A file command (_writer) refused only for how it writes: the agent's
+        # own file tools write a note as they write any file, so point there
+        # rather than hand a routine note edit to the user.
         return Finding(
             "critical",
-            f"writes the memory note {containers.tilde(path, ctx['home'])} with a command "
-            "that can also write a link or a path elsewhere (from a shell, only a "
-            "redirect, tee, dd, truncate, yq or jq writes a note)",
+            f"{writer} writes the memory note {containers.tilde(path, ctx['home'])}, "
+            "and it can write a link or another path as well",
             instead=EDIT_NOTE,
         )
     if cred:

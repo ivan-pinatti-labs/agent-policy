@@ -23,7 +23,9 @@ carries a severity, and the severity decides what the agent does:
 - **allow** runs with no prompt.
 - **ask** is the agent's normal permission prompt.
 - **deny** is a hand-off: the agent is refused and told to ask you to run the
-  command yourself (`! <command>`). `severe` is irreversible or destructive;
+  command yourself (`! <command>`), unless the guard names a safer tool for
+  the same change (a memory note edit goes to Claude Code's Edit tool).
+  `severe` is irreversible or destructive;
   `critical` exposes credentials, defeats a safety gate, or can take over the
   host or agent. See [docs/POLICY.md](docs/POLICY.md) for the full scale.
 

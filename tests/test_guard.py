@@ -394,14 +394,25 @@ class HookProtocol(unittest.TestCase):
 
     def test_a_memory_note_edit_points_to_the_file_tools(self):
         note = f"{ENV['HOME']}/.claude/projects/-work-project/memory/note.md"
-        for agent in ("claude", "codex"):
-            out = self.run_hook(agent, f"sed -i s/a/b/ {note}")
-            reason = out["permissionDecisionReason"]
-            self.assertEqual("deny", out["permissionDecision"])
-            self.assertIn("~/.claude/projects/-work-project/memory/note.md", reason)
-            self.assertIn("Edit or Write in Claude Code", reason)
-            self.assertNotIn("! sed", reason)
-            self.assertNotIn("holds credentials", reason)
+        out = self.run_hook("claude", f"sed -i s/a/b/ {note}")
+        reason = out["permissionDecisionReason"]
+        self.assertEqual("deny", out["permissionDecision"])
+        self.assertIn("sed writes the memory note ~/.claude/projects/-work-project/", reason)
+        self.assertIn("Edit or Write tool", reason)
+        self.assertNotIn("! sed", reason)
+        self.assertNotIn("holds credentials", reason)
+        # Codex has no Edit tool, and its sandbox may not reach ~/.claude.
+        out = self.run_hook("codex", f"sed -i s/a/b/ {note}")
+        self.assertEqual("deny", out["permissionDecision"])
+        self.assertIn(f"! sed -i s/a/b/ {note}", out["permissionDecisionReason"])
+        self.assertNotIn("Edit or Write", out["permissionDecisionReason"])
+
+    def test_another_refusal_on_the_line_keeps_the_hand_off(self):
+        note = f"{ENV['HOME']}/.claude/projects/-work-project/memory/note.md"
+        line = f"sed -i s/a/b/ {note} && git push --force origin main"
+        reason = self.run_hook("claude", line)["permissionDecisionReason"]
+        self.assertIn(f"! {line}", reason)
+        self.assertNotIn("Edit or Write", reason)
 
     def test_ask_is_a_prompt_for_claude_and_a_deny_for_codex(self):
         self.assertEqual("ask", self.run_hook("claude", "git branch -D x")["permissionDecision"])

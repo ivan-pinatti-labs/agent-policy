@@ -258,7 +258,12 @@ def main(argv):
         respond(
             "deny",
             f"Blocked ({tag}): {finding.reason}. "
-            + (finding.instead or HAND_OFF.format(command=one_line)),
+            # Finding.instead names Claude Code's tools; Codex gets the hand-off.
+            + (
+                finding.instead
+                if finding.instead and agent == "claude"
+                else HAND_OFF.format(command=one_line)
+            ),
             shown,
         )
     elif agent == "codex":
