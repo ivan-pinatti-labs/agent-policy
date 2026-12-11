@@ -1623,9 +1623,11 @@ def _git_commit(args):
 
 def _gh(seg, ctx):
     args, expanded = _gh_without_repo(seg.words[1:])
-    if expanded and args[:1] != ["pr"]:
+    if expanded:
         # The value can hold the command itself, flags and all
-        # (`gh -R {o/r,pr,close,12,-d}`, `gh -R {o/r,auth} token`).
+        # (`gh -R {o/r,pr,close,12,-d}`, `gh -R {o/r,auth} token`), and a
+        # literal `pr` after it can be a branch selector
+        # (`gh -R {o/r,pr,close,-d} pr`).
         yield Finding(
             "severe",
             "a -R/--repo value the shell expands, before the command, can hold the"

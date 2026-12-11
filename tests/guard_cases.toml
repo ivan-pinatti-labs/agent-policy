@@ -655,7 +655,7 @@ expect = "none"
 command = "gh -R o/r"
 expect = "none"
 # A -R value the shell expands, before the command, may hold the command
-# itself, flags and all: handed off unless `pr` follows it.
+# itself, flags and all: handed off, whatever follows it.
 [[case]]
 command = "gh -R {o/r,pr} close 12 -d"
 expect = "deny"
@@ -684,14 +684,20 @@ expect = "deny"  # write -R after the command
 command = "gh issue list -R $REPO"
 expect = "none"
 [[case]]
-command = "gh -R $REPO pr close 12 -d"
-expect = "deny"
-[[case]]
-command = "gh -R $REPO pr merge 12 --auto -d"
-expect = "none"
+command = "gh -R {o/r,pr,close,-d} pr"
+expect = "deny"  # a literal pr after it can be the branch selector
 [[case]]
 command = "gh -R $REPO pr list"
+expect = "deny"
+[[case]]
+command = "gh pr list -R $REPO"
 expect = "none"
+[[case]]
+command = "gh pr merge 12 --auto -d -R $REPO"
+expect = "none"
+[[case]]
+command = "gh pr close 12 -d -R $REPO"
+expect = "deny"
 # A variable or command substitution may hold -d.
 [[case]]
 command = "gh pr close 12 $flags"
