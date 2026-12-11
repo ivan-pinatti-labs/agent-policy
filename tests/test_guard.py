@@ -178,6 +178,13 @@ class Symlinks(unittest.TestCase):
         env = dict(self.env, AGENT_POLICY_PROTECTED=str(live))
         finding = evaluate("sed -i s/a/b/ jump/../n.md", str(live), env=env, inspector=fake_inspect)
         self.assertFalse(finding.instead)
+        # The link sed -i would replace is the one in the note folder.
+        (memory / "link.md").symlink_to(memory / "n.md")
+        finding = evaluate(
+            "sed -i s/a/b/ jump/../link.md", str(live), env=self.env, inspector=fake_inspect
+        )
+        self.assertEqual("deny", finding.decision)
+        self.assertFalse(finding.instead)
 
     def test_a_note_in_a_protected_deployment_keeps_the_hand_off(self):
         memory = self.home / ".claude" / "projects" / "-project" / "memory"

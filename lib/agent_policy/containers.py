@@ -106,8 +106,15 @@ def expand(path, cwd, home, resolve=True):
     # realpath follows any symlink on the way, so a link that points at a
     # credential or a startup file is judged by where it leads. A path that
     # does not exist yet is only normalized. Without `resolve`, the path as
-    # the command names it.
-    return os.path.realpath(path) if resolve else os.path.normpath(path)
+    # the command names it, `..` and links left in place.
+    return os.path.realpath(path) if resolve else path
+
+
+def opened_entry(path):
+    """The directory entry a command opens at `path` (absolute, as named):
+    its folder resolved as the kernel walks it, so a `..` after a link leaves
+    the link's target, and its last name left as it is, link or not."""
+    return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
 
 
 def has_unexpanded(source):
@@ -172,10 +179,8 @@ def memory_note_file(path, home):
 
 
 def tilde(path, home):
-    """`path` (absolute) written from `~` when it is under `home`."""
-    if under(path, home) and path != home:
-        return "~/" + os.path.relpath(path, home)
-    return path
+    """`path` (absolute, under `home`) written from `~`."""
+    return "~/" + os.path.relpath(path, home)
 
 
 def credential_target(path, home, reading=False, writing=False, transcript=None):

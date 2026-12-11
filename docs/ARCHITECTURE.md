@@ -195,11 +195,13 @@ the same change safely (`Finding.instead`), it tells Claude Code to use that
 tool in place of the hand-off. So far that is one case: a plain `sed -i` (no
 backup suffix, script file or second file) on one memory note is refused
 with a pointer to the Edit tool, since a routine note edit is not something
-to hand the user. Not when anything else on the line is refused, the note is
-named through a link, inside a protected deployment or where a git hook runs
-it, nor in plan mode; and never for Codex, which has no such tool for a path
-outside its workspace. Every other command keeps the hand-off: Edit does not
-reproduce what `cp`, `mv`, `install` or `ln` also do.
+to hand the user. Not when the guard refuses anything else on the line (a
+static deny rule elsewhere on it still refuses that command when it runs),
+when the note is named through a link or a glob, inside a protected
+deployment or where a git hook runs it, nor in plan mode; and never for
+Codex, which has no such tool for a path outside its workspace. Every other
+command keeps the hand-off: Edit does not reproduce what `cp`, `mv`,
+`install` or `ln` also do.
 
 A payload the guard cannot read is refused rather than allowed: a hook that
 lets everything through the moment it breaks still looks like protection.

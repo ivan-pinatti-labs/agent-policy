@@ -778,6 +778,10 @@ command = "sed --in-place --expression s/a/b/ ~/.claude/projects/p/memory/n.md"
 expect = "deny"
 instead = true
 [[case]]
+command = "sed -i s/a/b/ ~/.claude/projects/p/memory/*.md"
+expect = "deny"
+instead = false
+[[case]]
 command = "sed -i.bak s/a/b/ ~/.claude/projects/p/memory/n.md"
 expect = "deny"
 instead = false

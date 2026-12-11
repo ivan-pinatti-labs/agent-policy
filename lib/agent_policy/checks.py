@@ -1053,8 +1053,10 @@ def _writer(seg, ctx):
         editable = (
             name == "sed"
             and len(dests) == 1
+            # A glob the shell expands can name several notes.
+            and not any(char in token for char in "*?[")
             and _sed_plain_in_place(args)
-            and not os.path.islink(named)
+            and not os.path.islink(containers.opened_entry(named))
             and not any(containers.under(named, root) for root in ctx["protected"])
         )
         # Only a command that writes content is a memory note's writer: cp,
