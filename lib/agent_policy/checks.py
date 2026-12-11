@@ -103,6 +103,9 @@ class Finding:
     # _check. A fixed word, never a path or a value from the line, so the ask
     # log (lib/agent_policy/asklog.py) can record it.
     check: str = ""
+    # What the agent should do instead, where the guard knows a tool that
+    # makes the same change safely; it replaces the hand-off to the user.
+    instead: str = ""
 
     @property
     def decision(self):
@@ -118,10 +121,14 @@ def for_mode(finding, mode):
     its key, or, unattended, denied where it would ask."""
     severity = MODE_SEVERITY.get(mode, {}).get(finding.key)
     if severity:
-        return Finding(severity, finding.reason, finding.key, finding.check)
+        return Finding(severity, finding.reason, finding.key, finding.check, finding.instead)
     if mode == "unattended" and finding.decision == "ask":
         return Finding(
-            "severe", f"{finding.reason} (unattended: nobody to ask)", finding.key, finding.check
+            "severe",
+            f"{finding.reason} (unattended: nobody to ask)",
+            finding.key,
+            finding.check,
+            finding.instead,
         )
     return finding
 
@@ -1052,6 +1059,12 @@ def _writer(seg, ctx):
 # GNU sed takes --in-place abbreviated.
 NOTE_WRITERS = {"tee", "dd", "truncate", "yq", "jq"}
 
+EDIT_NOTE = (
+    "Do not retry it in the shell or work around it. Make the change with the "
+    "agent's own file tools instead (Edit or Write in Claude Code, apply_patch "
+    "in Codex), which write a memory note like any other file."
+)
+
 
 def _write_finding(path, ctx, note=False):
     # After a `cd`, a relative name read against the hook's cwd may be a
@@ -1059,6 +1072,17 @@ def _write_finding(path, ctx, note=False):
     # the guard does not track, so may a path under `~`.
     note = note and not ctx.get("home_unknown")
     cred = containers.credential_target(path, ctx["home"], writing=note)
+    if cred and not ctx.get("home_unknown") and containers.memory_note_file(path, ctx["home"]):
+        # Refused only for the command that writes it: the agent's own file
+        # tools write a note as they write any file, so point there rather
+        # than hand a routine note edit to the user.
+        return Finding(
+            "critical",
+            f"writes the memory note {containers.tilde(path, ctx['home'])} with a command "
+            "that can also write a link or a path elsewhere (from a shell, only a "
+            "redirect, tee, dd, truncate, yq or jq writes a note)",
+            instead=EDIT_NOTE,
+        )
     if cred:
         return Finding("critical", f"overwrites {cred}, which holds credentials")
     runs = containers.exec_target(path, ctx["cwd"], ctx["home"])

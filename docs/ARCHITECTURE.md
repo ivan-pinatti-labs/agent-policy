@@ -190,7 +190,11 @@ approves nothing.
 
 The hand-off message tells the agent not to retry, rephrase or work around
 the command, and gives the user the exact line to run themselves:
-`! <command>` works in both agents.
+`! <command>` works in both agents. Where the guard knows a tool that makes
+the same change safely (`Finding.instead`), it names that tool in place of
+the hand-off: a memory note written by a command that can also write a link
+or another path (`sed -i`, `cp`) is refused with a pointer to the agent's
+own file tools, since a routine note edit is not something to hand the user.
 
 A payload the guard cannot read is refused rather than allowed: a hook that
 lets everything through the moment it breaks still looks like protection.

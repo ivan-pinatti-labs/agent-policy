@@ -258,7 +258,9 @@ A new tool gets its own file.
   one that can place a link (`cp`, `mv`, `ln`, a git checkout) nor `sed -i`,
   whose backup suffix can name a path anywhere, and not on a line that
   changes directory, sets `HOME` or sets a variable by a means the guard
-  does not track (listed below). One transcript is readable
+  does not track (listed below). A note write refused for its command (not
+  for such a line) tells the agent to use its own file tools instead of
+  handing the line to the user. One transcript is readable
   too: the current session's own (`projects/<project>/<session>.jsonl`),
   the exact path Claude Code passes the hook, with a command that leaves it
   in place (`cat`, `grep`, `tail`, `jq`...), on a line that does not change

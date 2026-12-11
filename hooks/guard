@@ -257,7 +257,8 @@ def main(argv):
     if finding.decision == "deny":
         respond(
             "deny",
-            f"Blocked ({tag}): {finding.reason}. " + HAND_OFF.format(command=one_line),
+            f"Blocked ({tag}): {finding.reason}. "
+            + (finding.instead or HAND_OFF.format(command=one_line)),
             shown,
         )
     elif agent == "codex":

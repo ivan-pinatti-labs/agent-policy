@@ -52,6 +52,10 @@ class GuardCases(unittest.TestCase):
                 )
                 got = finding.decision if finding else "none"
                 self.assertEqual(case["expect"], got, finding.reason if finding else "no finding")
+                if "instead" in case:
+                    self.assertEqual(
+                        case["instead"], bool(finding and finding.instead), "Finding.instead"
+                    )
                 if "approve" in case:
                     approved = approve(
                         case["command"],
@@ -387,6 +391,17 @@ class HookProtocol(unittest.TestCase):
             out = self.run_hook(agent, "git push origin main --force")
             self.assertEqual("deny", out["permissionDecision"])
             self.assertIn("! git push origin main --force", out["permissionDecisionReason"])
+
+    def test_a_memory_note_edit_points_to_the_file_tools(self):
+        note = f"{ENV['HOME']}/.claude/projects/-work-project/memory/note.md"
+        for agent in ("claude", "codex"):
+            out = self.run_hook(agent, f"sed -i s/a/b/ {note}")
+            reason = out["permissionDecisionReason"]
+            self.assertEqual("deny", out["permissionDecision"])
+            self.assertIn("~/.claude/projects/-work-project/memory/note.md", reason)
+            self.assertIn("Edit or Write in Claude Code", reason)
+            self.assertNotIn("! sed", reason)
+            self.assertNotIn("holds credentials", reason)
 
     def test_ask_is_a_prompt_for_claude_and_a_deny_for_codex(self):
         self.assertEqual("ask", self.run_hook("claude", "git branch -D x")["permissionDecision"])

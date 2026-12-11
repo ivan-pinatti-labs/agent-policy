@@ -158,6 +158,25 @@ def _exempt(path, rel, reading, writing, transcript):
     return writing and memory_note(rel) and rel.endswith(".md")
 
 
+def memory_note_file(path, home):
+    """Whether `path` (absolute) is a `.md` memory note in a Claude Code
+    profile folder: a file the agent's own editor tool may write."""
+    if not under(path, home) or path == home:
+        return False
+    rel = os.path.relpath(path, home)
+    top = rel.split(os.sep, 1)[0]
+    return any(top.startswith(p) for p in CREDENTIAL_PREFIXES) and _exempt(
+        path, rel, False, True, None
+    )
+
+
+def tilde(path, home):
+    """`path` (absolute) written from `~` when it is under `home`."""
+    if under(path, home) and path != home:
+        return "~/" + os.path.relpath(path, home)
+    return path
+
+
 def credential_target(path, home, reading=False, writing=False, transcript=None):
     """The credential location `path` (absolute) reads or writes, or None.
     With `reading`, a read of a Claude Code tool output file or memory note,
