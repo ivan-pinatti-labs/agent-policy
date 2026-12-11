@@ -234,7 +234,8 @@ write:
    or redirection character inside quotes or escaped (`'>x'`, `\;`) is
    text, never an operator, so the word keeps it and the words after it
    stay with the command. A process substitution (`<(...)`, `>(...)`) is
-   one word, as bash passes it, and its command is read on its own. `<` and `>`
+   a `/dev/fd` path within its word, as bash passes it, and its command
+   is read on its own like a `$(...)` body. `<` and `>`
    outside quotes are split into their own tokens, and every redirection
    (`>`, `>>`, `>|`, `<`, `<>`, with or without a descriptor number) is
    taken out of the command's words into a list of (operator, target)

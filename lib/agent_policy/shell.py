@@ -64,6 +64,8 @@ WRAPPERS = {
 # their value instead.
 SHELL_WRAPPERS = {"watch": re.compile(r"--ex(?:ec?)?$|-[A-Za-ce-mo-pr-z]*x")}
 NEVER = re.compile(r"(?!)")
+# Wrapper options whose value is optional, so attached to them or absent.
+OPTIONAL_VALUE = {"watch": {"-d"}}
 # Wrappers followed by one positional argument before the command.
 WRAPPER_POSITIONAL = {"timeout": 1, "flock": 1}
 # Reserved words that open, continue or close a compound command. In command
@@ -320,25 +322,23 @@ PAREN_DEPTH = {"(": 1, ")": -1}
 
 
 def _process_substitutions(text):
-    """`text` with each process substitution read as bash passes it, one
-    word (a /dev/fd path), and its command moved after the line, where it
-    is read as a command of its own. One that never closes is left as it
-    is. Quoted parentheses are masked already, so every one here counts."""
-    done, pending = [], [text]
-    while pending:
-        part, out, i = pending.pop(0), [], 0
-        while match := PROCESS_SUBSTITUTION.search(part, i):
-            depth, j = 1, match.end()
-            while j < len(part) and depth:
-                depth += PAREN_DEPTH.get(part[j], 0)
-                j += 1
-            if depth:
-                break
-            out.append(part[i : match.start()] + " /dev/fd/63 ")
-            pending.append(part[match.end() : j - 1])
-            i = j
-        done.append("".join(out) + part[i:])
-    return " ; ".join(done)
+    """(text, bodies): `text` with each process substitution read as bash
+    passes it, a /dev/fd path within the word it stands in, and the command
+    of each, which is read on its own like a `$(...)` body. One that never
+    closes is left as it is. Quoted parentheses are masked already, so
+    every one here counts."""
+    out, bodies, i = [], [], 0
+    while match := PROCESS_SUBSTITUTION.search(text, i):
+        depth, j = 1, match.end()
+        while j < len(text) and depth:
+            depth += PAREN_DEPTH.get(text[j], 0)
+            j += 1
+        if depth:
+            break
+        out.append(text[i : match.start()] + "/dev/fd/63")
+        bodies.append(text[match.end() : j - 1])
+        i = j
+    return "".join(out) + text[i:], bodies
 
 
 def _tokens(text):
@@ -352,25 +352,33 @@ def _tokens(text):
     text = text.replace("&>>", ">>").replace("&>", ">")
     text = re.sub(r">&(?=\s*[^\s\d-])", ">", text)
     text = CONTINUATION.sub(r"\1", text).replace("\n", " ; ")
-    text = _process_substitutions(text)
+    text, bodies = _process_substitutions(text)
     lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
     lexer.whitespace_split = True
     lexer.commenters = ""
     try:
-        return [_unmask(token, table) for token in lexer]
+        tokens = [_unmask(token, table) for token in lexer]
     except ValueError as err:
         raise ParseError(str(err)) from err
+    return tokens, [body.translate(table) for body in bodies]
 
 
-def _takes_value(flag, takes_value):
+def _takes_value(flag, takes_value, optional=()):
     """Whether a wrapper's option takes the next word as its value: one of
     `takes_value`, a long one abbreviated as getopt allows (`--int`), or a
-    short cluster ending in one (`-tn`)."""
+    short cluster whose first letter taking a value is its last (`-tn`,
+    where `-un` is -u with the value n). A letter in `optional` takes the
+    rest of the cluster if there is any, and never the next word."""
     if flag in takes_value:
         return True
     if flag.startswith("--"):
         return "=" not in flag and any(v.startswith(flag) for v in takes_value)
-    return len(flag) > 2 and "-" + flag[-1] in takes_value
+    for i, char in enumerate(flag[1:], 1):
+        if "-" + char in optional:
+            return False
+        if "-" + char in takes_value:
+            return i == len(flag) - 1
+    return False
 
 
 def _unwrap(words):
@@ -407,7 +415,7 @@ def _unwrap(words):
             while words and words[0].startswith("-") and words[0] != "--":
                 flag = words.pop(0)
                 execs = execs or bool(SHELL_WRAPPERS.get(head, NEVER).match(flag))
-                if _takes_value(flag, takes_value) and words:
+                if _takes_value(flag, takes_value, OPTIONAL_VALUE.get(head, ())) and words:
                     words.pop(0)
             if words and words[0] == "--":
                 words.pop(0)
@@ -461,7 +469,7 @@ def segments(command, cwd=None, _depth=0, _known=None, partial=False):
         raise ParseError("command substitution or eval nested too deep to check")
     text = strip_heredoc_bodies(command)
     try:
-        tokens = _tokens(text)
+        tokens, bodies = _tokens(text)
     except ParseError:
         if not (partial and _depth):
             raise
@@ -487,7 +495,7 @@ def segments(command, cwd=None, _depth=0, _known=None, partial=False):
     # tokens do not record, so it gets only what holds on the whole line:
     # the variables set before anything else on it, and $PWD.
     prologue = variables.prologue() if variables else _known
-    for inner in _substitutions(text):
+    for inner in [*_substitutions(text), *bodies]:
         yield from segments(inner, _depth=_depth + 1, _known=prologue, partial=partial)
     for i, (tokens, _) in enumerate(raw):
         if not tokens:

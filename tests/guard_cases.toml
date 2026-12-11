@@ -1450,6 +1450,12 @@ expect = "deny"  # <(...) is one word, so -d is still gh's
 command = "diff <(sort a) <(cat ~/.ssh/id_ed25519)"
 expect = "deny"  # each command in a process substitution is read
 [[case]]
+command = "gh pr close 12 --comment=<(true)-d"
+expect = "none"  # one word, the comment, as bash passes it
+[[case]]
+command = "env -uLANG cat ~/.ssh/id_ed25519"
+expect = "deny"  # -u takes LANG, so cat is the command
+[[case]]
 command = "gh pr -R $ARGS"
 expect = "deny"  # the expanded value may hold close, a pull request and -d
 [[case]]

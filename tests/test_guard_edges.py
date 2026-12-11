@@ -146,6 +146,9 @@ class QuotedOperators(unittest.TestCase):
             self.parsed("for P in /tmp/p; do watch echo '>' $P; done"),
         )
         self.assertIn((["git", "status"], []), self.parsed("watch -d git status"))
+        self.assertIn((["printf", "hello"], []), self.parsed("watch -dn printf hello"))
+        self.assertIn((["git", "status"], []), self.parsed("watch -tn 5 git status"))
+        self.assertEqual([(["cat", "x"], [])], self.parsed("env -uLANG cat x"))
         for line in (
             "watch -x echo '>' x",
             "watch --exec echo '>' x",
@@ -158,13 +161,19 @@ class QuotedOperators(unittest.TestCase):
     def test_a_process_substitution_is_one_word(self):
         self.assertEqual(
             [
-                (["diff", "/dev/fd/63", "/dev/fd/63", "-u"], []),
                 (["sort", "a"], []),
-                (["cat", "b", "/dev/fd/63"], []),
                 (["echo", "c"], []),
+                (["cat", "b", "/dev/fd/63"], []),
+                (["diff", "/dev/fd/63", "/dev/fd/63", "-u"], []),
             ],
             self.parsed("diff <(sort a) <(cat b <(echo c)) -u"),
         )
+        # Within a word it stays within the word, as bash passes it.
+        self.assertIn((["echo", "--x=/dev/fd/63-d"], []), self.parsed("echo --x=<(true)-d"))
+
+    def test_a_process_substitution_gets_only_what_holds_on_the_whole_line(self):
+        self.assertIn((["cat", "/a"], []), self.parsed("P=/a; : <(cat $P)"))
+        self.assertIn((["cat", "$P"], []), self.parsed(": <(cat $P); P=/b"))
         self.assertEqual([(["echo", "<(x)"], [])], self.parsed("echo '<(x)'"))
         # One that never closes is left to the lexer, as before.
         self.assertEqual([(["cat", "x"], [("<", "(")])], self.parsed("cat <( x"))
