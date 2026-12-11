@@ -1667,8 +1667,8 @@ def _gh_without_repo(args):
 
 
 # Expansions that can turn one word into another or into several: a brace,
-# a variable and a command substitution. A glob is left out: it expands only
-# to file names, and a comment asking a question is common.
+# a variable and a command substitution. The parser keeps no quotes, so a
+# `$` in a quoted comment counts too.
 SHELL_SPLITS = "{$`"
 
 
@@ -1677,7 +1677,8 @@ def _gh_close_deletes_branch(args):
     before the verb) may delete the branch: -d or --delete-branch anywhere,
     whatever value follows (gh takes the last, and a false one is rare
     enough to hand off too), or any word with a brace, a variable or a
-    command substitution, which the shell may expand into one. A verb the
+    command substitution, or a glob outside an option value, which the
+    shell may expand into one. A verb the
     shell expands (`{close,12}`, `$verb`) counts as close. A pull request
     named by a branch or URL holding "delete-branch" is no option.
     -c/--comment and -R/--repo take a value (the next word, or the rest of
@@ -1685,7 +1686,7 @@ def _gh_close_deletes_branch(args):
     a short cluster letter by letter, since a quoted value the parser
     misreads (a comment starting with `>`) would hand its flag to the one
     before; after `--` come only pull requests."""
-    opts, verb, skip = [], "", False
+    opts, plain, verb, skip = [], [], "", False
     for arg in args:
         if not skip and arg == "--":
             break
@@ -1696,17 +1697,31 @@ def _gh_close_deletes_branch(args):
                 opts.extend("-" + char for char in arg[1:])
         elif arg in ("--comment", "--repo"):
             skip = True
+        elif arg.startswith(("--comment=", "--repo=")):
+            pass
         elif _short_cluster(arg):
+            carries = False
             for i, char in enumerate(arg[1:], 1):
                 if char in "cR":
                     skip = i == len(arg) - 1
+                    carries = not skip
                     break
                 opts.append("-" + char)
-        elif not verb and not arg.startswith("-"):
-            verb = arg
-    return (verb == "close" or _expands([verb])) and any(
-        o == "-d" or o.startswith("--delete-branch") or any(c in o for c in SHELL_SPLITS)
-        for o in opts
+            if not carries:
+                plain.append(arg)
+        else:
+            plain.append(arg)
+            if not verb and not arg.startswith("-"):
+                verb = arg
+    # A glob counts outside option values only: it expands to file names
+    # (`*delete-branch` to a file named --delete-branch), while a comment
+    # asking a question is common.
+    return (verb == "close" or _expands([verb])) and (
+        any(
+            o == "-d" or o.startswith("--delete-branch") or any(c in o for c in SHELL_SPLITS)
+            for o in opts
+        )
+        or any(c in w for w in plain for c in "*?[")
     )
 
 

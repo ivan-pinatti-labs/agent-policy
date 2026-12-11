@@ -710,7 +710,28 @@ command = "gh pr close 12 $(echo -d)"
 expect = "deny"
 [[case]]
 command = "gh pr close 12 --comment 'Superseded? See #13'"
-expect = "none"  # a glob only expands to file names
+expect = "none"  # a glob in an option value is left alone
+[[case]]
+command = "gh pr close 12 --comment='Why? See #13'"
+expect = "none"
+[[case]]
+command = "gh pr close 12 -cWhy?"
+expect = "none"
+[[case]]
+command = "gh pr close 12 *delete-branch"
+expect = "deny"  # a file named --delete-branch would match
+[[case]]
+command = "gh pr close 12 -?"
+expect = "deny"
+[[case]]
+command = "gh pr close [1]2"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 --comment 'Costs $5'"
+expect = "deny"  # the parser keeps no quotes: a $ is a variable to it
+[[case]]
+command = "gh pr close 12 -R $REPO"
+expect = "deny"  # unquoted, the value could split into -d
 
 # curl
 [[case]]
