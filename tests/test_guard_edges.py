@@ -19,7 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
 
-from agent_policy import containers
+from agent_policy import containers, shell
 from agent_policy.checks import _expansion_sets, evaluate
 from agent_policy.shell import ParseError, segments
 
@@ -82,6 +82,106 @@ class ReservedWords(unittest.TestCase):
 
     def test_a_bare_function_is_kept_as_a_command(self):
         self.assertEqual([["function"]], self.commands("function"))
+
+
+class QuotedOperators(unittest.TestCase):
+    """A quoted or escaped operator or redirection character is text: it
+    neither ends a command nor redirects, and the word keeps it as written."""
+
+    def parsed(self, line):
+        return [(seg.words, seg.redirects) for seg in segments(line)]
+
+    def test_quoted_words_stay_words(self):
+        for line, words in (
+            ("echo '>x y' z", ["echo", ">x y", "z"]),
+            ('echo ">" z', ["echo", ">", "z"]),
+            ("echo \\> z", ["echo", ">", "z"]),
+            ("echo '<<<' z", ["echo", "<<<", "z"]),
+            ("echo ';' z", ["echo", ";", "z"]),
+            ('echo "a && b" z', ["echo", "a && b", "z"]),
+            ("echo a\\|b z", ["echo", "a|b", "z"]),
+            ("echo '2>&1' z", ["echo", "2>&1", "z"]),
+            ("echo '(' z", ["echo", "(", "z"]),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual([(words, [])], self.parsed(line))
+
+    def test_unquoted_operators_still_split(self):
+        self.assertEqual(
+            [(["echo", "a"], [(">", "x")]), (["echo", "b"], [])],
+            self.parsed("echo a >x; echo b"),
+        )
+        self.assertEqual([(["echo", "a"], [(">", "x y")])], self.parsed("echo a >'x y'"))
+
+    def test_quotes_are_found_as_shlex_finds_them(self):
+        # An escaped quote opens nothing, a backslash inside single quotes
+        # escapes nothing, and inside double quotes it escapes only `"`.
+        self.assertEqual([(["echo", "'", "x"], [(">", "y")])], self.parsed("echo \\' x >y"))
+        self.assertEqual([(["echo", "a\\", "x"], [(">", "y")])], self.parsed("echo 'a\\' x >y"))
+        self.assertEqual([(["echo", 'a">b'], [])], self.parsed('echo "a\\">b"'))
+        self.assertEqual([(["echo", "a\\"], [(">", "b")])], self.parsed('echo "a\\\\">b'))
+
+    def test_stand_ins_the_line_already_holds_are_not_used(self):
+        # A private use character in the line stays itself, and the quoted
+        # operator beside it is still text.
+        self.assertEqual([(["echo", "\ue000"], [(">", "x")])], self.parsed("echo \ue000 >x"))
+        self.assertEqual([(["echo", "\ue000>"], [])], self.parsed("echo '\ue000>'"))
+        with mock.patch.object(shell, "STAND_IN_BLOCKS", range(0xE000, 0xE001)):
+            # No block left: nothing is swapped, as before quotes were read.
+            self.assertEqual([(["echo", "\ue000"], [(">", "x")])], self.parsed("echo '>x' \ue000"))
+
+    def test_an_ansi_c_string_ends_where_bash_ends_it(self):
+        self.assertEqual([(["echo", "$\\'"], [(">", "x")])], self.parsed("echo $'\\'' >x"))
+        self.assertEqual([(["echo", "$a;b"], [])], self.parsed("echo $'a;b'"))
+        self.assertEqual([(["echo", "$a\\nb"], [(">", "x")])], self.parsed("echo $'a\\nb' >x"))
+        with self.assertRaises(ParseError):
+            list(segments("echo $'a\\'"))
+
+    def test_watch_hands_its_line_to_a_shell(self):
+        self.assertIn((["echo"], [(">", "x")]), self.parsed("watch echo '>' x"))
+        self.assertIn((["rm", "y"], []), self.parsed("watch -t -n 5 -- echo \\; rm y"))
+        self.assertIn((["echo"], [(">", "/tmp/p")]), self.parsed("P=/tmp/p; watch echo '>' $P"))
+        self.assertIn(
+            (["echo"], [(">", "/tmp/p")]),
+            self.parsed("for P in /tmp/p; do watch echo '>' $P; done"),
+        )
+        self.assertIn((["git", "status"], []), self.parsed("watch -d git status"))
+        self.assertIn((["printf", "hello"], []), self.parsed("watch -dn printf hello"))
+        self.assertIn((["git", "status"], []), self.parsed("watch -tn 5 git status"))
+        self.assertEqual([(["cat", "x"], [])], self.parsed("env -uLANG cat x"))
+        for line in (
+            "watch -x echo '>' x",
+            "watch --exec echo '>' x",
+            "watch -tx echo '>' x",
+            "watch -xd echo '>' x",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual([(["echo", ">", "x"], [])], self.parsed(line))
+
+    def test_a_process_substitution_is_one_word(self):
+        self.assertEqual(
+            [
+                (["sort", "a"], []),
+                (["echo", "c"], []),
+                (["cat", "b", "/dev/fd/63"], []),
+                (["diff", "/dev/fd/63", "/dev/fd/63", "-u"], []),
+            ],
+            self.parsed("diff <(sort a) <(cat b <(echo c)) -u"),
+        )
+        # Within a word it stays within the word, as bash passes it.
+        self.assertIn((["echo", "--x=/dev/fd/63-d"], []), self.parsed("echo --x=<(true)-d"))
+
+    def test_a_process_substitution_gets_only_what_holds_on_the_whole_line(self):
+        self.assertIn((["cat", "/a"], []), self.parsed("P=/a; : <(cat $P)"))
+        self.assertIn((["cat", "$P"], []), self.parsed(": <(cat $P); P=/b"))
+        self.assertEqual([(["echo", "<(x)"], [])], self.parsed("echo '<(x)'"))
+        # One that never closes is left to the lexer, as before.
+        self.assertEqual([(["cat", "x"], [("<", "(")])], self.parsed("cat <( x"))
+
+    def test_a_watch_inside_a_substitution_gets_the_line_variables(self):
+        self.assertIn(
+            (["echo"], [(">", "/tmp/p")]), self.parsed("P=/tmp/p; x=$(watch echo '>' $P)")
+        )
 
 
 class EngineInspect(unittest.TestCase):

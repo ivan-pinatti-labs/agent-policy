@@ -230,11 +230,17 @@ write:
 2. `$(...)` and backtick bodies are read as commands of their own.
 3. The line is tokenized with `shlex`, and split on `&&`, `||`, `;`, `|`,
    `&`, parentheses and newlines. Descriptor duplications such as `2>&1`
-   are rewritten first so their `&` is not read as an operator. `<` and `>`
-   outside quotes are split into their own tokens, and every redirection
-   (`>`, `>>`, `>|`, `<`, `<>`, with or without a descriptor number) is
-   taken out of the command's words into a list of (operator, target)
-   pairs. Heredocs and here-strings are data and are dropped.
+   are rewritten first so their `&` is not read as an operator. An operator
+   or redirection character inside quotes or escaped (`'>x'`, `\;`) is
+   text, never an operator, so the word keeps it and the words after it
+   stay with the command. A process substitution (`<(...)`, `>(...)`) is
+   a `/dev/fd` path within its word, as bash passes it, and its command
+   is read on its own like a `$(...)` body. One holding a `case` command,
+   whose patterns end in a `)` nothing opened, stays in the line as
+   written. `<` and `>` outside quotes are split into their own tokens,
+   and every redirection (`>`, `>>`, `>|`, `<`, `<>`, with or without a
+   descriptor number) is taken out of the command's words into a list of
+   (operator, target) pairs. Heredocs and here-strings are data and are dropped.
 4. Each simple command loses its leading reserved words (`do`, `then`,
    `else`, `if`, `while`, `!`, `{` and the rest, so the command inside a
    loop, a condition or a group is the one judged), variable assignments
@@ -245,7 +251,10 @@ write:
    not judged as a command. `function name { ... }` loses `function` and
    the name, so its body is judged and the name is not.
 5. `bash -c '...'`, `sh -c '...'` and `eval '...'` are read again as
-   command lines.
+   command lines, and so is what `watch` hands to `sh -c` (its words
+   joined, with the line's variables in them, unless `-x` runs them as
+   given), where a quoted operator is one again. A `$'...'` string ends
+   where bash ends it, at the first quote no backslash escapes.
 6. A variable the line itself sets is replaced by its value where that
    value is certain, so `S=/tmp/x; grep y $S/out` is judged as
    `grep y /tmp/x/out` rather than asked about. The rule is that the

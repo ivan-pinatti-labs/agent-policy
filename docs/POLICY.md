@@ -209,7 +209,8 @@ A new tool gets its own file.
   settings, secrets, releases, gists and any non GET `gh api` call ask.
   `--admin` merges and `gh pr close --delete-branch` are handed off, and
   so is a `-R` value the shell expands before the command (`gh -R $REPO
-  issue list`), which could hold the command itself; put `-R` after it.
+  issue list`), or before the verb of a `gh pr` command (`gh pr -R $REPO
+  close`), which could hold the command itself; put `-R` after it.
   `gh pr close` is handed off as well when any word in it holds a brace,
   a variable or a command substitution (`-R $REPO` too, and a `$` inside a
   quoted comment, since the guard cannot see quotes), or a glob outside an

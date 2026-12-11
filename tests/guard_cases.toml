@@ -1381,6 +1381,120 @@ expect = "none"
 command = "echo 2 > notes.txt"
 expect = "none"
 
+# A quoted or escaped operator is a word: it neither redirects nor ends the
+# command, so the words after it stay with the command.
+[[case]]
+command = "git push origin feature '>' --force"
+expect = "deny"  # read as a redirect, ">" took --force as its file
+[[case]]
+command = "git push origin feature \\> --force"
+expect = "deny"
+[[case]]
+command = "git push origin feature ';' --force"
+expect = "deny"  # read as ";", --force became a command of its own
+[[case]]
+command = "git push origin feature '&&' --force"
+expect = "deny"
+[[case]]
+command = "echo '>~/.bashrc'"
+expect = "none"  # text, not a redirect into ~/.bashrc
+[[case]]
+command = "echo x >~/'.bashrc'"
+expect = "deny"
+[[case]]
+command = "watch echo '>' ~/.bashrc"
+expect = "deny"  # watch hands the line to sh -c, where ">" is one again
+[[case]]
+command = "watch -n 5 echo \\; rm -rf ~"
+expect = "deny"
+[[case]]
+command = "watch -x echo '>' ~/.bashrc"
+expect = "none"  # -x runs echo as given, so ">" stays text
+[[case]]
+command = "watch -xd echo '>' ~/.bashrc"
+expect = "none"
+[[case]]
+command = "watch -dx echo '>' ~/.bashrc"
+expect = "deny"  # -dx is -d with the value x, so the line goes to sh -c
+[[case]]
+command = "watch -d git push --force origin x"
+expect = "deny"  # -d takes no word after it as its value
+[[case]]
+command = "P=/home/user/.bashrc; watch echo '>' \"$P\""
+expect = "deny"
+[[case]]
+command = "echo $'\\'' >~/.bashrc"
+expect = "deny"  # the $'...' string ends where bash ends it, before the redirect
+[[case]]
+command = "echo ';' ; git push --force origin x"
+expect = "deny"  # a private use character in the line takes no stand in's place
+[[case]]
+command = "watch 'LABEL=x; echo hi > ~/.bashrc'"
+expect = "deny"  # the flat words are only an assignment, sh -c runs both
+[[case]]
+command = "watch -q 2 git push --force origin x"
+expect = "deny"
+[[case]]
+command = "watch -tn 5 git push --force origin x"
+expect = "deny"
+[[case]]
+command = "watch --int 5 git push --force origin x"
+expect = "deny"
+[[case]]
+command = "watch --ex echo '>' ~/.bashrc"
+expect = "none"  # getopt takes --ex as --exec
+[[case]]
+command = "gh pr close 12 --comment <(printf why) -d"
+expect = "deny"  # <(...) is one word, so -d is still gh's
+[[case]]
+command = "diff <(sort a) <(cat ~/.ssh/id_ed25519)"
+expect = "deny"  # each command in a process substitution is read
+[[case]]
+command = "cat <(case x in x) gh pr close 12 -d;; esac)"
+expect = "deny"  # the pattern's ) does not end the substitution
+[[case]]
+command = "cat <(case x in (x) gh pr close 12 -d;; esac)"
+expect = "deny"
+[[case]]
+command = "xargs -ti cat ~/.ssh/id_ed25519"
+expect = "deny"  # -i takes its value attached or none, so cat is the command
+[[case]]
+command = "xargs -te cat ~/.ssh/id_ed25519"
+expect = "deny"
+[[case]]
+command = "xargs --replace cat ~/.ssh/id_ed25519"
+expect = "deny"
+[[case]]
+command = "xargs -I x cat ~/.ssh/id_ed25519"
+expect = "deny"  # -I takes the next word
+[[case]]
+command = "xargs --max-chars 100 cat ~/.ssh/id_ed25519"
+expect = "deny"
+[[case]]
+command = "xargs -l cat ~/.ssh/id_ed25519"
+expect = "deny"  # -l takes its value attached or none
+[[case]]
+command = "xargs -l cat README.md"
+expect = "none"
+[[case]]
+command = "xargs --process-slot-var SLOT cat ~/.ssh/id_ed25519"
+expect = "deny"
+[[case]]
+command = "xargs --process-slot-var SLOT cat README.md"
+expect = "none"
+[[case]]
+command = "gh pr close 12 --comment=<(true)-d"
+expect = "none"  # one word, the comment, as bash passes it
+[[case]]
+command = "env -uLANG cat ~/.ssh/id_ed25519"
+expect = "deny"  # -u takes LANG, so cat is the command
+[[case]]
+command = "gh pr -R $ARGS"
+expect = "deny"  # the expanded value may hold close, a pull request and -d
+[[case]]
+command = "gh pr -R o/r close 12"
+expect = "none"
+
 # agent-policy's own backups hold byte-for-byte copies of policy files
 [[case]]
 command = "cat ~/.local/state/agent-policy/backups/20261005T000000Z/manifest.json"

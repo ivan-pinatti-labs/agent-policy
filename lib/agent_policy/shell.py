@@ -35,26 +35,36 @@ WRAPPERS = {
     "doas": {"-u", "-C"},
     "xargs": {
         "-I",
-        "-i",
         "-n",
         "-P",
         "-L",
-        "-l",
         "-s",
         "-d",
         "-E",
-        "-e",
         "-a",
         "--max-args",
         "--max-procs",
+        "--max-chars",
         "--delimiter",
         "--arg-file",
-        "--replace",
+        "--process-slot-var",
     },
-    "watch": {"-n", "--interval", "-d"},
+    "watch": {"-n", "--interval", "-q", "--equexit"},
     "flock": {"-w", "--timeout", "-E", "--conflict-exit-code"},
     "env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
 }
+# Wrappers that join the rest of the line and hand it to `sh -c`, where a
+# quoted operator works as one again, unless an option (matched here) makes
+# them run it as given.
+# cspell:disable-next-line
+# watch's -x runs the words as given, and so does --exec, which getopt also
+# takes as --ex or --exe; in a short cluster, a letter after -d, -n or -q is
+# their value instead.
+SHELL_WRAPPERS = {"watch": re.compile(r"--ex(?:ec?)?$|-[A-Za-ce-mo-pr-z]*x")}
+NEVER = re.compile(r"(?!)")
+# Wrapper options whose value is optional, so attached to them or absent.
+# xargs's --replace, --eof and --max-lines take theirs only after `=`.
+OPTIONAL_VALUE = {"watch": {"-d"}, "xargs": {"-i", "-e", "-l"}}
 # Wrappers followed by one positional argument before the command.
 WRAPPER_POSITIONAL = {"timeout": 1, "flock": 1}
 # Reserved words that open, continue or close a compound command. In command
@@ -220,7 +230,123 @@ def _drop_duplication(match, text):
     return ">/dev/null"
 
 
+# Operator and redirection characters, and the single quote, which _mask
+# swaps for stand ins while they are quoted or escaped.
+SHELL_SYMBOLS = ";&|()<>'"
+# Where the stand ins come from: Unicode's private use areas, in blocks of
+# one per symbol, the first block none of whose characters the line holds.
+STAND_IN_BLOCKS = range(0xE000, 0x10FFFD - len(SHELL_SYMBOLS), len(SHELL_SYMBOLS))
+
+
+class Quoted(str):
+    """A word holding an operator or redirection character that was quoted
+    or escaped (`'>x'`, `\\;`, `"a|b"`): text, never an operator or a
+    redirection, however it reads once its quotes are gone."""
+
+
+def _stand_ins(text):
+    """{symbol: stand in} for `text`, from a block it holds none of; empty,
+    so nothing is swapped, in the unlikely case every block is in use."""
+    held = {ord(char) for char in text if ord(char) >= STAND_IN_BLOCKS.start}
+    for base in STAND_IN_BLOCKS:
+        if held.isdisjoint(range(base, base + len(SHELL_SYMBOLS))):
+            return {char: chr(base + i) for i, char in enumerate(SHELL_SYMBOLS)}
+    return {}
+
+
+def _ansi_c_end(text, i):
+    """Where the `$'...'` string at `i` ends as bash reads it, at the first
+    quote no backslash escapes; None when it never ends."""
+    j = i + 2
+    while j < len(text):
+        if text[j] == "\\":
+            j += 2
+        elif text[j] == "'":
+            return j
+        else:
+            j += 1
+    return None
+
+
+def _mask(text):
+    """(text, stand ins): `text` with every quoted or escaped operator or
+    redirection character swapped for its stand in, so neither the rewrites
+    in _tokens nor the lexer reads it as one. Quotes are found as shlex
+    finds them in posix mode (nothing escapes inside single quotes, and a
+    backslash inside double quotes escapes only `"` and itself), except a
+    `$'...'` string, which ends where bash ends it: a quote escaped inside
+    it is swapped too, so shlex does not end the string there."""
+    masked = _stand_ins(text)
+    if not masked:
+        return text, masked
+    out, quote, i = [], None, 0
+    while i < len(text):
+        char = text[i]
+        if quote is None and text.startswith("$'", i):
+            end = _ansi_c_end(text, i)
+            if end is None:
+                raise ParseError("No closing quotation")
+            body = "".join(masked.get(c, c) for c in text[i + 2 : end])
+            out.append("$'" + body + "'")
+            i = end + 1
+            continue
+        if quote is None and char == "\\" and i + 1 < len(text):
+            out.append(char + masked.get(text[i + 1], text[i + 1]))
+            i += 2
+            continue
+        if quote == '"' and char == "\\" and text[i + 1 : i + 2] in ('"', "\\"):
+            out.append(text[i : i + 2])
+            i += 2
+            continue
+        if quote is None and char in "'\"":
+            quote = char
+        elif char == quote:
+            quote = None
+        elif quote is not None:
+            char = masked.get(char, char)
+        out.append(char)
+        i += 1
+    return "".join(out), masked
+
+
+def _unmask(token, table):
+    text = token.translate(table)
+    return Quoted(text) if text != token else text
+
+
+# The start of a process substitution, `<(...)` or `>(...)`: not a redirect,
+# nor the start of a subshell.
+PROCESS_SUBSTITUTION = re.compile(r"(?<![<>])[<>]\(")
+PAREN_DEPTH = {"(": 1, ")": -1}
+# A case pattern ends in a `)` no `(` opened, so counting cannot tell where a
+# body holding one ends.
+CASE_WORD = re.compile(r"(?<![^\s;&|()])case(?=\s)")
+
+
+def _process_substitutions(text):
+    """(text, bodies): `text` with each process substitution read as bash
+    passes it, a /dev/fd path within the word it stands in, and the command
+    of each, which is read on its own like a `$(...)` body. One that never
+    closes, or holds a case command, is left as it is and read with the
+    rest of the line. Quoted parentheses are masked already, so
+    every one here counts."""
+    out, bodies, i = [], [], 0
+    while match := PROCESS_SUBSTITUTION.search(text, i):
+        depth, j = 1, match.end()
+        while j < len(text) and depth:
+            depth += PAREN_DEPTH.get(text[j], 0)
+            j += 1
+        if depth or CASE_WORD.search(text, match.end(), j):
+            break
+        out.append(text[i : match.start()] + "/dev/fd/63")
+        bodies.append(text[match.end() : j - 1])
+        i = j
+    return "".join(out) + text[i:], bodies
+
+
 def _tokens(text):
+    text, masked = _mask(text)
+    table = str.maketrans({stand_in: char for char, stand_in in masked.items()})
     text = FD_NUMBER.sub("", text)
     # Redirections that contain & would otherwise read as the & operator.
     text = DUP_REDIRECT.sub(lambda m: _drop_duplication(m, text), text)
@@ -229,25 +355,48 @@ def _tokens(text):
     text = text.replace("&>>", ">>").replace("&>", ">")
     text = re.sub(r">&(?=\s*[^\s\d-])", ">", text)
     text = CONTINUATION.sub(r"\1", text).replace("\n", " ; ")
+    text, bodies = _process_substitutions(text)
     lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
     lexer.whitespace_split = True
     lexer.commenters = ""
     try:
-        return list(lexer)
+        tokens = [_unmask(token, table) for token in lexer]
     except ValueError as err:
         raise ParseError(str(err)) from err
+    return tokens, [body.translate(table) for body in bodies]
+
+
+def _takes_value(flag, takes_value, optional=()):
+    """Whether a wrapper's option takes the next word as its value: one of
+    `takes_value`, a long one abbreviated as getopt allows (`--int`), or a
+    short cluster whose first letter taking a value is its last (`-tn`,
+    where `-un` is -u with the value n). A letter in `optional` takes the
+    rest of the cluster if there is any, and never the next word."""
+    if flag in takes_value:
+        return True
+    if flag in optional:
+        return False
+    if flag.startswith("--"):
+        return "=" not in flag and any(v.startswith(flag) for v in takes_value)
+    for i, char in enumerate(flag[1:], 1):
+        if "-" + char in optional:
+            return False
+        if "-" + char in takes_value:
+            return i == len(flag) - 1
+    return False
 
 
 def _unwrap(words):
     """Drop leading reserved words, assignments and wrappers; return
-    (words, env, wrapped)."""
-    env, wrapped = {}, False
+    (words, env, wrapped, joined): joined is the words a wrapper joins and
+    hands to a shell (SHELL_WRAPPERS), or None."""
+    env, wrapped, joined = {}, False, None
     words = list(words)
     changed = True
     while words and changed:
         changed = False
         if words[0] in RESERVED_HEADER:
-            return [], env, wrapped
+            return [], env, wrapped, joined
         if words[0] == "function" and len(words) > 1:
             # `function name { ...`: the name is not a command, the body is.
             del words[:2]
@@ -267,17 +416,21 @@ def _unwrap(words):
             words.pop(0)
             wrapped = True
             takes_value = WRAPPERS[head]
+            execs = False
             while words and words[0].startswith("-") and words[0] != "--":
                 flag = words.pop(0)
-                if flag in takes_value and words:
+                execs = execs or bool(SHELL_WRAPPERS.get(head, NEVER).match(flag))
+                if _takes_value(flag, takes_value, OPTIONAL_VALUE.get(head, ())) and words:
                     words.pop(0)
             if words and words[0] == "--":
                 words.pop(0)
             for _ in range(WRAPPER_POSITIONAL.get(head, 0)):
                 if words:
                     words.pop(0)
+            if head in SHELL_WRAPPERS and not execs and joined is None:
+                joined = list(words)
             changed = True
-    return words, env, wrapped
+    return words, env, wrapped, joined
 
 
 REDIRECT = re.compile(r"^(\d*)(>>|>\||<<<|<<|<>|>|<)(.*)$")
@@ -289,7 +442,7 @@ def _split_redirects(tokens):
     they are dropped rather than kept as targets."""
     words, redirects, i = [], [], 0
     while i < len(tokens):
-        match = REDIRECT.match(tokens[i])
+        match = None if isinstance(tokens[i], Quoted) else REDIRECT.match(tokens[i])
         if not match:
             words.append(tokens[i])
             i += 1
@@ -321,7 +474,7 @@ def segments(command, cwd=None, _depth=0, _known=None, partial=False):
         raise ParseError("command substitution or eval nested too deep to check")
     text = strip_heredoc_bodies(command)
     try:
-        tokens = _tokens(text)
+        tokens, bodies = _tokens(text)
     except ParseError:
         if not (partial and _depth):
             raise
@@ -335,7 +488,9 @@ def segments(command, cwd=None, _depth=0, _known=None, partial=False):
         return
     raw, current = [], []
     for token in [*tokens, None]:
-        if token is None or (token and set(token) <= OPERATOR_CHARS):
+        if token is None or (
+            token and not isinstance(token, Quoted) and set(token) <= OPERATOR_CHARS
+        ):
             raw.append((current, token))
             current = []
         else:
@@ -345,16 +500,16 @@ def segments(command, cwd=None, _depth=0, _known=None, partial=False):
     # tokens do not record, so it gets only what holds on the whole line:
     # the variables set before anything else on it, and $PWD.
     prologue = variables.prologue() if variables else _known
-    for inner in _substitutions(text):
+    for inner in [*_substitutions(text), *bodies]:
         yield from segments(inner, _depth=_depth + 1, _known=prologue, partial=partial)
     for i, (tokens, _) in enumerate(raw):
         if not tokens:
             continue
         plain, redirects = _split_redirects(tokens)
-        words, env, wrapped = _unwrap(plain)
+        words, env, wrapped, joined = _unwrap(plain)
         if not (words or redirects):
-            continue
-        if variables:
+            expanded = []
+        elif variables:
             expanded = variables.expand(i, words, env, redirects)
         elif _known:
             expanded = [_substitute(_known, words, env, redirects)]
@@ -366,6 +521,16 @@ def segments(command, cwd=None, _depth=0, _known=None, partial=False):
             nested = _nested_script(seg)
             if nested is not None:
                 yield from segments(nested, _depth=_depth + 1, partial=partial)
+        if joined is None:
+            continue
+        # The shell reads the joined line again, quoted operators and all,
+        # with the line's own variables in it as they are in any word.
+        if variables:
+            lines_run = [w for w, _, _ in variables.expand(i, joined, {}, [])]
+        else:
+            lines_run = [_substitute(_known or {}, joined, {}, [])[0]]
+        for words in lines_run:
+            yield from segments(" ".join(words), _depth=_depth + 1, partial=partial)
 
 
 def _nested_script(seg):
@@ -671,7 +836,7 @@ def _skip_reserved(tokens):
 
 
 def _command_words(tokens):
-    words, _, _ = _unwrap(_split_redirects(tokens)[0])
+    words = _unwrap(_split_redirects(tokens)[0])[0]
     return words
 
 
