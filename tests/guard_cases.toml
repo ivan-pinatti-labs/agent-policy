@@ -1450,6 +1450,27 @@ expect = "deny"  # <(...) is one word, so -d is still gh's
 command = "diff <(sort a) <(cat ~/.ssh/id_ed25519)"
 expect = "deny"  # each command in a process substitution is read
 [[case]]
+command = "cat <(case x in x) gh pr close 12 -d;; esac)"
+expect = "deny"  # the pattern's ) does not end the substitution
+[[case]]
+command = "cat <(case x in (x) gh pr close 12 -d;; esac)"
+expect = "deny"
+[[case]]
+command = "xargs -ti cat ~/.ssh/id_ed25519"
+expect = "deny"  # -i takes its value attached or none, so cat is the command
+[[case]]
+command = "xargs -te cat ~/.ssh/id_ed25519"
+expect = "deny"
+[[case]]
+command = "xargs --replace cat ~/.ssh/id_ed25519"
+expect = "deny"
+[[case]]
+command = "xargs -I x cat ~/.ssh/id_ed25519"
+expect = "deny"  # -I takes the next word
+[[case]]
+command = "xargs --max-chars 100 cat ~/.ssh/id_ed25519"
+expect = "deny"
+[[case]]
 command = "gh pr close 12 --comment=<(true)-d"
 expect = "none"  # one word, the comment, as bash passes it
 [[case]]

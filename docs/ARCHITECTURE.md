@@ -235,11 +235,12 @@ write:
    text, never an operator, so the word keeps it and the words after it
    stay with the command. A process substitution (`<(...)`, `>(...)`) is
    a `/dev/fd` path within its word, as bash passes it, and its command
-   is read on its own like a `$(...)` body. `<` and `>`
-   outside quotes are split into their own tokens, and every redirection
-   (`>`, `>>`, `>|`, `<`, `<>`, with or without a descriptor number) is
-   taken out of the command's words into a list of (operator, target)
-   pairs. Heredocs and here-strings are data and are dropped.
+   is read on its own like a `$(...)` body. One holding a `case` command,
+   whose patterns end in a `)` nothing opened, stays in the line as
+   written. `<` and `>` outside quotes are split into their own tokens,
+   and every redirection (`>`, `>>`, `>|`, `<`, `<>`, with or without a
+   descriptor number) is taken out of the command's words into a list of
+   (operator, target) pairs. Heredocs and here-strings are data and are dropped.
 4. Each simple command loses its leading reserved words (`do`, `then`,
    `else`, `if`, `while`, `!`, `{` and the rest, so the command inside a
    loop, a condition or a group is the one judged), variable assignments

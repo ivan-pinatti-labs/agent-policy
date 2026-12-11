@@ -35,21 +35,19 @@ WRAPPERS = {
     "doas": {"-u", "-C"},
     "xargs": {
         "-I",
-        "-i",
         "-n",
         "-P",
         "-L",
-        "-l",
         "-s",
         "-d",
         "-E",
-        "-e",
         "-a",
         "--max-args",
         "--max-procs",
+        "--max-chars",
         "--delimiter",
         "--arg-file",
-        "--replace",
+        "--process-slot-var",
     },
     "watch": {"-n", "--interval", "-q", "--equexit"},
     "flock": {"-w", "--timeout", "-E", "--conflict-exit-code"},
@@ -65,7 +63,8 @@ WRAPPERS = {
 SHELL_WRAPPERS = {"watch": re.compile(r"--ex(?:ec?)?$|-[A-Za-ce-mo-pr-z]*x")}
 NEVER = re.compile(r"(?!)")
 # Wrapper options whose value is optional, so attached to them or absent.
-OPTIONAL_VALUE = {"watch": {"-d"}}
+# xargs's --replace, --eof and --max-lines take theirs only after `=`.
+OPTIONAL_VALUE = {"watch": {"-d"}, "xargs": {"-i", "-e", "-l"}}
 # Wrappers followed by one positional argument before the command.
 WRAPPER_POSITIONAL = {"timeout": 1, "flock": 1}
 # Reserved words that open, continue or close a compound command. In command
@@ -319,13 +318,17 @@ def _unmask(token, table):
 # nor the start of a subshell.
 PROCESS_SUBSTITUTION = re.compile(r"(?<![<>])[<>]\(")
 PAREN_DEPTH = {"(": 1, ")": -1}
+# A case pattern ends in a `)` no `(` opened, so counting cannot tell where a
+# body holding one ends.
+CASE_WORD = re.compile(r"(?<![^\s;&|()])case(?=\s)")
 
 
 def _process_substitutions(text):
     """(text, bodies): `text` with each process substitution read as bash
     passes it, a /dev/fd path within the word it stands in, and the command
     of each, which is read on its own like a `$(...)` body. One that never
-    closes is left as it is. Quoted parentheses are masked already, so
+    closes, or holds a case command, is left as it is and read with the
+    rest of the line. Quoted parentheses are masked already, so
     every one here counts."""
     out, bodies, i = [], [], 0
     while match := PROCESS_SUBSTITUTION.search(text, i):
@@ -333,7 +336,7 @@ def _process_substitutions(text):
         while j < len(text) and depth:
             depth += PAREN_DEPTH.get(text[j], 0)
             j += 1
-        if depth:
+        if depth or CASE_WORD.search(text, match.end(), j):
             break
         out.append(text[i : match.start()] + "/dev/fd/63")
         bodies.append(text[match.end() : j - 1])
@@ -371,6 +374,8 @@ def _takes_value(flag, takes_value, optional=()):
     rest of the cluster if there is any, and never the next word."""
     if flag in takes_value:
         return True
+    if flag in optional:
+        return False
     if flag.startswith("--"):
         return "=" not in flag and any(v.startswith(flag) for v in takes_value)
     for i, char in enumerate(flag[1:], 1):
