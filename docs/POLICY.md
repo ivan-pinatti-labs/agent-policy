@@ -122,6 +122,7 @@ is allowed. Every deny stays a deny, whatever the
 mode. What unattended allows is the development cycle, and only that:
 
 - `gh release create/edit/upload`, `gh workflow run`, `gh issue close`,
+  `gh pr close` (not with `--delete-branch`, which stays handed off),
   `gh label create/edit`, `git push --tags`;
 - `gh api` POST and PATCH, and GraphQL mutations, to any endpoint as far as
   this policy is concerned;
@@ -204,8 +205,21 @@ A new tool gets its own file.
   allowed. Discarding work asks. Rewriting or deleting remote history, and
   skipping hooks, are handed off.
 - **GitHub CLI:** reads and the pull request flow are allowed, up to
-  `gh pr merge --auto`. Repository settings, secrets, releases, gists and
-  any non GET `gh api` call ask. `--admin` merges are handed off.
+  `gh pr merge --auto`. Closing an issue or a pull request, repository
+  settings, secrets, releases, gists and any non GET `gh api` call ask.
+  `--admin` merges and `gh pr close --delete-branch` are handed off, and
+  so is a `-R` value the shell expands before the command (`gh -R $REPO
+  issue list`), which could hold the command itself; put `-R` after it.
+  `gh pr close` is handed off as well when any word in it holds a brace,
+  a variable or a command substitution (`-R $REPO` too, and a `$` inside a
+  quoted comment, since the guard cannot see quotes), or a glob outside an
+  option value or in a value holding no space or a bracket (`--comment *`,
+  `-?cWhy`, `--comment [-d\ ]*`, so a comment `'[WIP] Why?'` is handed off too):
+  any of these could expand into `--delete-branch`. A glob in a value
+  attached with `=` (`--comment='Why?'`, `--repo=o/r*`) is not searched:
+  every name it can expand to starts with the option itself, so it can
+  only ever be that option's value. Words after `--` name pull requests to
+  gh, never options, so they are not searched (`gh pr close -- "$branch"`).
 - **Containers:**
   - rootless podman builds, pulls, runs, execs and stops without asking,
     and the guard asks when a run widens its access;

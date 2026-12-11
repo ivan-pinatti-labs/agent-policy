@@ -1622,11 +1622,23 @@ def _git_commit(args):
 
 
 def _gh(seg, ctx):
-    args = seg.words[1:]
-    if args[:1] == ["api"]:
+    args, expanded = _gh_without_repo(seg.words[1:])
+    if expanded:
+        # The value can hold the command itself, flags and all
+        # (`gh -R {o/r,pr,close,12,-d}`, `gh -R {o/r,auth} token`), and a
+        # literal `pr` after it can be a branch selector
+        # (`gh -R {o/r,pr,close,-d} pr`).
+        yield Finding(
+            "severe",
+            "a -R/--repo value the shell expands, before the command, can hold the"
+            " command itself; put -R after it",
+        )
+    elif args[:1] == ["api"]:
         yield from _gh_api(args[1:])
     elif args[:2] == ["pr", "merge"] and "--admin" in args:
         yield Finding("severe", "gh pr merge --admin skips the merge queue and branch protection")
+    elif args[:1] == ["pr"] and _gh_close_deletes_branch(args[1:]):
+        yield Finding("severe", "gh pr close --delete-branch deletes the branch on GitHub too")
     elif args[:2] == ["repo", "delete"]:
         yield Finding("severe", "gh repo delete removes the repository")
     elif args[:2] == ["auth", "token"]:
@@ -1635,6 +1647,90 @@ def _gh(seg, ctx):
         a in ("-t", "--show-token") or (_short_cluster(a) and "t" in a) for a in args[2:]
     ):
         yield Finding("critical", "gh auth status --show-token prints the GitHub token")
+
+
+def _gh_without_repo(args):
+    """The gh words with any -R/--repo before the command dropped (gh reads
+    `gh -R o/r pr close 12` as `gh pr close 12 -R o/r`), and whether a
+    dropped value holds an expansion, which may split into more words."""
+    expanded = False
+    while args:
+        if args[0] in ("-R", "--repo"):
+            expanded = expanded or _expands(args[1:2])
+            args = args[2:]
+        elif args[0].startswith("--repo=") or (args[0].startswith("-R") and len(args[0]) > 2):
+            expanded = expanded or _expands(args[:1])
+            args = args[1:]
+        else:
+            break
+    return args, expanded
+
+
+# Expansions that can turn one word into another or into several: a brace,
+# a variable and a command substitution. The parser keeps no quotes, so a
+# `$` in a quoted comment counts too.
+SHELL_SPLITS = "{$`"
+
+
+def _gh_close_deletes_branch(args):
+    """Whether `gh pr ... close` (the words after `pr`, -R/--repo allowed
+    before the verb) may delete the branch: -d or --delete-branch anywhere,
+    whatever value follows (gh takes the last, and a false one is rare
+    enough to hand off too), or any word with a brace, a variable or a
+    command substitution, or a glob outside an option value or in a value
+    holding no space or a bracket, which the shell may expand into one. A
+    verb the
+    shell expands (`{close,12}`, `$verb`) counts as close. A pull request
+    named by a branch or URL holding "delete-branch" is no option.
+    -c/--comment and -R/--repo take a value (the next word, or the rest of
+    a short cluster), skipped to find the verb but searched all the same,
+    a short cluster letter by letter, since a quoted value the parser
+    misreads (a comment starting with `>`) would hand its flag to the one
+    before; after `--` come only pull requests."""
+    opts, plain, verb, skip = [], [], "", False
+    for arg in args:
+        if not skip and arg == "--":
+            break
+        opts.append(arg)
+        if skip:
+            skip = False
+            if _short_cluster(arg):
+                opts.extend("-" + char for char in arg[1:])
+            if " " not in arg or "[" in arg:
+                plain.append(arg)
+        elif arg in ("--comment", "--repo"):
+            skip = True
+        elif arg.startswith(("--comment=", "--repo=")):
+            pass
+        elif _short_cluster(arg):
+            carries = False
+            for i, char in enumerate(arg[1:], 1):
+                if char in "cR":
+                    skip = i == len(arg) - 1
+                    carries = not skip
+                    break
+                opts.append("-" + char)
+            plain.append(arg[:i] if carries else arg)
+        else:
+            plain.append(arg)
+            if not verb and not arg.startswith("-"):
+                verb = arg
+    # A glob counts outside option values only: it expands to file names
+    # (`*delete-branch` to a file named --delete-branch), while a comment
+    # asking a question is common. A value holding no space is read like a
+    # word of its own, since an unquoted glob there (`--comment *`) can
+    # expand into several words, -d among them; so is the part of a short
+    # cluster before the letter taking a value (`-?cWhy` to `-dcWhy`). A
+    # space outside a bracket only matches names holding one, never -d, but
+    # an escaped one inside a bracket is one choice among others
+    # (`[-d\ ]*`), so a value with a bracket is read whatever it holds.
+    return (verb == "close" or _expands([verb])) and (
+        any(
+            o == "-d" or o.startswith("--delete-branch") or any(c in o for c in SHELL_SPLITS)
+            for o in opts
+        )
+        or any(c in w for w in plain for c in "*?[")
+    )
 
 
 GH_FIELD_FLAGS = ("-f", "-F", "--field", "--raw-field", "--input")

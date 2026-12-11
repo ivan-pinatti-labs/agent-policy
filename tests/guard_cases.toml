@@ -514,6 +514,251 @@ expect = "none"
 [[case]]
 command = "gh pr merge 12 --admin"
 expect = "deny"
+# gh pr close asks through its static rule (allowed unattended); deleting
+# the head branch with it is a remote branch deletion, like git push --delete.
+[[case]]
+command = "gh pr close 12 --comment 'superseded by #13'"
+expect = "none"
+[[case]]
+command = "gh pr close 12 --delete-branch"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 -d"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 --delete-branch=true"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 --delete-branch=false"
+expect = "deny"  # a false value is handed off too: gh takes the last one
+[[case]]
+command = "gh pr close 12 --delete-branch=false -d"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 -d=false"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 --{delete-branch,comment=done}"
+expect = "deny"  # the shell expands the brace into --delete-branch
+[[case]]
+command = "gh pr close 12 --delete-{branch,branch}"
+expect = "deny"
+[[case]]
+command = "gh pr close {--delete-branch,12}"
+expect = "deny"
+[[case]]
+command = "gh pr close feature/delete-branch"
+expect = "none"  # a pull request named by its branch
+[[case]]
+command = "gh pr close https://github.com/o/delete-branch/pull/3 -c done"
+expect = "none"
+[[case]]
+command = "gh pr --repo=o/r close 12 -d"
+expect = "deny"
+[[case]]
+command = "gh pr -R o/r close 12 --delete-branch"
+expect = "deny"
+[[case]]
+command = "gh pr -R o/r close 12"
+expect = "none"
+[[case]]
+command = "gh pr close 12 --comment='use --delete-branch next time'"
+expect = "none"
+[[case]]
+command = "gh pr merge 12 --auto -d"
+expect = "none"  # merging then deleting the branch is the flow
+[[case]]
+command = "gh pr view -d"
+expect = "none"
+[[case]]
+command = "gh pr --help -d"
+expect = "none"  # no verb at all
+[[case]]
+command = "gh pr close 12 -dc done"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 -cd"
+expect = "none"  # -c takes "d" as its comment
+# A value is searched too: gh would take "-d" as the comment here, but a
+# quoted value the parser misreads would hand the flag after it to -c.
+[[case]]
+command = "gh pr close 12 -c -d"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 --comment -d -R o/r"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 --repo -d"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 -Ro/r -d"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 -R -d"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 --comment '> Superseded by #13' --delete-branch"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 --comment {done,--delete-branch}"
+expect = "deny"
+[[case]]
+command = "gh pr close 'feature/{cleanup}'"
+expect = "deny"  # a brace is handed off even quoted: the guard cannot tell
+[[case]]
+command = "gh pr close -- -d"
+expect = "none"  # after --, "-d" is the pull request
+[[case]]
+command = "gh pr close 12 -h"
+expect = "none"
+[[case]]
+command = "gh pr close 12 --comment '>/dev/null' -d=true"
+expect = "deny"  # the value after --comment is searched letter by letter
+[[case]]
+command = "gh pr close 12 -c -cd"
+expect = "deny"  # gh takes "-cd" as the comment; handed off all the same
+[[case]]
+command = "gh pr {close,12} -d"
+expect = "deny"  # the shell expands the verb into close
+[[case]]
+command = "gh pr $verb 12 -d"
+expect = "deny"
+[[case]]
+command = "gh pr {view,12}"
+expect = "deny"  # a brace anywhere after an expanded verb is handed off
+# -R/--repo before the command is gh's too.
+[[case]]
+command = "gh -R o/r pr close 12 -d"
+expect = "deny"
+[[case]]
+command = "gh --repo o/r pr close 12 --delete-branch"
+expect = "deny"
+[[case]]
+command = "gh --repo=o/r pr close 12 -d"
+expect = "deny"
+[[case]]
+command = "gh -Ro/r pr close 12 -d"
+expect = "deny"
+[[case]]
+command = "gh -R o/r pr close 12"
+expect = "none"
+[[case]]
+command = "gh -R o/r pr merge 12 --auto -d"
+expect = "none"
+[[case]]
+command = "gh -R o/r pr merge 12 --admin"
+expect = "deny"
+[[case]]
+command = "gh -R o/r pr view -d"
+expect = "none"
+[[case]]
+command = "gh -R o/r"
+expect = "none"
+# A -R value the shell expands, before the command, may hold the command
+# itself, flags and all: handed off, whatever follows it.
+[[case]]
+command = "gh -R {o/r,pr} close 12 -d"
+expect = "deny"
+[[case]]
+command = "gh -R {o/r,pr,close} 12 -d"
+expect = "deny"
+[[case]]
+command = "gh -R {o/r,pr,close,12,-d}"
+expect = "deny"
+[[case]]
+command = "gh --repo=$REPO close 12 --delete-branch"
+expect = "deny"
+[[case]]
+command = "gh -R {o/r,pr} merge 12 --admin"
+expect = "deny"
+[[case]]
+command = "gh -R {o/r,auth} token"
+expect = "deny"
+[[case]]
+command = "gh -R {o/r,pr} view 12"
+expect = "deny"
+[[case]]
+command = "gh -R $REPO issue list"
+expect = "deny"  # write -R after the command
+[[case]]
+command = "gh issue list -R $REPO"
+expect = "none"
+[[case]]
+command = "gh -R {o/r,pr,close,-d} pr"
+expect = "deny"  # a literal pr after it can be the branch selector
+[[case]]
+command = "gh -R $REPO pr list"
+expect = "deny"
+[[case]]
+command = "gh pr list -R $REPO"
+expect = "none"
+[[case]]
+command = "gh pr merge 12 --auto -d -R $REPO"
+expect = "none"
+[[case]]
+command = "gh pr close 12 -d -R $REPO"
+expect = "deny"
+# A variable or command substitution may hold -d.
+[[case]]
+command = "gh pr close 12 $flags"
+expect = "deny"
+[[case]]
+command = "gh pr $verb 12"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 $(echo -d)"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 --comment 'Superseded? See #13'"
+expect = "none"  # a glob in an option value is left alone
+[[case]]
+command = "gh pr close 12 --comment='Why?'"
+expect = "none"  # every name an attached glob expands to starts --comment=
+[[case]]
+command = "gh pr close 12 --repo=o/r*"
+expect = "none"
+[[case]]
+command = "gh pr close 12 --comment='Why? See #13'"
+expect = "none"
+[[case]]
+command = "gh pr close 12 -cWhy?"
+expect = "none"
+[[case]]
+command = "gh pr close 12 *delete-branch"
+expect = "deny"  # a file named --delete-branch would match
+[[case]]
+command = "gh pr close 12 -?"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 -?cWhy"
+expect = "deny"  # a file named -dcWhy would match
+[[case]]
+command = "gh pr close 12 --comment *"
+expect = "deny"  # files named --aaa and -d would give the comment --aaa, then -d
+[[case]]
+command = "gh pr close 12 -c *"
+expect = "deny"
+[[case]]
+command = 'gh pr close 12 --comment [-d\ ]*'
+expect = "deny"  # the escaped space is one choice in the bracket, -d another
+[[case]]
+command = "gh pr close 12 --comment '[WIP] Why? See #13'"
+expect = "deny"  # quoted, but the parser keeps no quotes
+[[case]]
+command = "gh pr close 12 -R o/r*"
+expect = "deny"
+[[case]]
+command = "gh pr close -- \"$branch\""
+expect = "none"  # after --, gh reads only pull requests
+[[case]]
+command = "gh pr close [1]2"
+expect = "deny"
+[[case]]
+command = "gh pr close 12 --comment 'Costs $5'"
+expect = "deny"  # the parser keeps no quotes: a $ is a variable to it
+[[case]]
+command = "gh pr close 12 -R $REPO"
+expect = "deny"  # unquoted, the value could split into -d
 
 # curl
 [[case]]
