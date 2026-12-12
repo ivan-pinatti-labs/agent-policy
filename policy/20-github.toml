@@ -48,9 +48,10 @@ reason = "Publishes a release, runs a workflow, closes an issue or closes or reo
 # hands off as it does git push --delete. Reopening one puts it back in the
 # flow, and a dependency bot's pull request back in front of the workflows
 # that approve and merge it, so with someone there it asks, and a close they
-# meant is not undone without them. Unattended may reopen, as it may close:
-# it undoes a close of its own, and it may already approve a bot's pull
-# request through the airlock's broker.
+# meant is not undone without them. Unattended may reopen any pull request
+# the broker lets it reach, as it may close any: the rule cannot tell whose
+# close it undoes, and unattended may already approve a bot's pull request
+# through the airlock's broker.
 modes = { unattended = "low" }
 prefix = [
   ["gh", "release", ["create", "edit", "upload"]],
