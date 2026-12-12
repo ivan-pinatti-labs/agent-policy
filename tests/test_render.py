@@ -38,10 +38,13 @@ class Render(unittest.TestCase):
             self.assertEqual(len(perms[decision]), len(set(perms[decision])), decision)
         self.assertIn("Bash(git push *)", perms["allow"])
         self.assertIn("Bash(git -C * reset *)", perms["ask"])
-        # Closing a pull request asks, where its siblings in the flow run.
+        # Closing or reopening a pull request asks, where its siblings in the
+        # flow run.
         self.assertIn("Bash(gh pr close *)", perms["ask"])
         self.assertNotIn("Bash(gh pr close *)", perms["allow"])
-        self.assertIn("Bash(gh pr reopen *)", perms["allow"])
+        self.assertIn("Bash(gh pr reopen *)", perms["ask"])
+        self.assertNotIn("Bash(gh pr reopen *)", perms["allow"])
+        self.assertIn("Bash(gh pr ready *)", perms["allow"])
         self.assertIn("Bash(git -C * push --force *)", perms["deny"])
         self.assertIn("Bash(*git*push*--force*)", perms["deny"])
         self.assertNotIn("Bash(env *)", perms["allow"])
@@ -363,6 +366,7 @@ class RenderModes(unittest.TestCase):
             "Bash(gh workflow run *)",
             "Bash(gh issue close *)",
             "Bash(gh pr close *)",
+            "Bash(gh pr reopen *)",
             "Bash(gh label edit *)",
             "Bash(podman rm *)",
         ):
