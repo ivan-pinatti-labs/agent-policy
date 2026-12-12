@@ -123,7 +123,7 @@ mode. What unattended allows is the development cycle, and only that:
 
 - `gh release create/edit/upload`, `gh workflow run`, `gh issue close`,
   `gh pr close` (not with `--delete-branch`, which stays handed off),
-  `gh label create/edit`, `git push --tags`;
+  `gh pr reopen`, `gh label create/edit`, `git push --tags`;
 - `gh api` POST and PATCH, and GraphQL mutations, to any endpoint as far as
   this policy is concerned;
 - force-deleting a branch (`git branch -D`), merged or not; moving or

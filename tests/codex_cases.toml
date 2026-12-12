@@ -52,6 +52,12 @@ expect = "allow"
 command = ["gh", "pr", "close", "12"]
 expect = "prompt"
 [[case]]
+command = ["gh", "pr", "reopen", "12"]
+expect = "prompt"
+[[case]]
+command = ["gh", "pr", "ready", "12"]
+expect = "allow"
+[[case]]
 command = ["gh", "auth", "status"]
 expect = "allow"
 [[case]]

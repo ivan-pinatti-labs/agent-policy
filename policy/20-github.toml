@@ -31,26 +31,30 @@ severity = "low"
 reason = "The pull request flow"
 prefix = [
   ["gh", "pr", ["create", "edit", "comment", "review", "ready", "merge",
-                "reopen", "checkout"]],
+                "checkout"]],
   ["gh", "issue", ["create", "comment", "edit"]],
   ["gh", "run", ["rerun", "cancel"]],
 ]
 
 [[rule]]
 severity = "high"
-reason = "Publishes a release, runs a workflow, closes an issue or pull request, labels, or writes through gh api"
+reason = "Publishes a release, runs a workflow, closes an issue or closes or reopens a pull request, labels, or writes through gh api"
 # Unattended (docs/POLICY.md, "Modes"): the development cycle, tags and
 # releases included. A gh api write through the airlock's broker is only a
 # review reply or resolving a thread. Closing a pull request takes it out
 # of the merge flow (and the merge queue), so with someone there it asks;
 # unattended may close any the broker lets it reach, a superseded one say.
 # Closing with --delete-branch deletes the branch on GitHub, which the guard
-# hands off as it does git push --delete.
+# hands off as it does git push --delete. Reopening one puts it back in the
+# flow, and a dependency bot's pull request back in front of the workflows
+# that approve and merge it, so a close someone meant is not undone without
+# them.
 modes = { unattended = "low" }
 prefix = [
   ["gh", "release", ["create", "edit", "upload"]],
   ["gh", "workflow", "run"],
   ["gh", ["issue", "pr"], "close"],
+  ["gh", "pr", "reopen"],
   ["gh", "label", ["create", "edit"]],
 ]
 claude = [
