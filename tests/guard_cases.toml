@@ -3462,3 +3462,59 @@ expect = "none"
 command = "cd ~/.config/agent-policy && rm gh-owners"
 mode = "unattended"
 expect = "deny"  # a settings file by its name, after a cd
+[[case]]
+command = "export GH_REPO=upstream/r; gh pr comment 4 -b hi"
+mode = "unattended"
+expect = "deny"  # its value, set earlier on the line, is read
+[[case]]
+command = "GH_REPO=upstream/r; gh pr comment 4 -b hi"
+mode = "unattended"
+expect = "deny"  # a statement that only assigns keeps the export
+[[case]]
+command = "GH_REPO=o/r; gh pr comment 4 -b hi"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "gh pr comment 4 -F -- -R upstream/r"
+mode = "unattended"
+expect = "deny"  # -F takes a file named --
+[[case]]
+command = "gh pr comment 4 -H -- -R upstream/r"
+mode = "unattended"
+expect = "deny"  # a -- that may be an option's value ends nothing
+[[case]]
+command = "gh pr comment https://git.example.com/upstream/r/pull/4 -b hi"
+mode = "unattended"
+expect = "deny"  # an Enterprise URL names its owner too
+[[case]]
+command = "gh pr comment https://git.example.com/o/r/pull/4 -b hi"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "gh pr edit 4 -R o/r --add-label https://github.com/up/r"
+mode = "unattended"
+expect = "none"  # a label is a value, not a repository
+[[case]]
+command = "gh pr create -HRelease -R o/r --fill"
+mode = "unattended"
+expect = "deny"  # declined: -H is read as a switch, so the guard errs toward refusing
+[[case]]
+command = "cp -t ~/.config/agent-policy ./gh-owners"
+mode = "unattended"
+expect = "deny"  # -t names where cp writes
+[[case]]
+command = "cp --target=/home/user/.config/agent-policy ./gh-owners"
+mode = "unattended"
+expect = "deny"  # abbreviated, as cp takes it
+[[case]]
+command = "cp -at ~/.config/agent-policy ./gh-owners"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "mv -t /tmp ~/.config/agent-policy/gh-owners"
+mode = "unattended"
+expect = "deny"  # with -t, every operand is a source
+[[case]]
+command = "cp -t /tmp ./a ./b"
+mode = "unattended"
+expect = "none"

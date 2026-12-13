@@ -180,9 +180,9 @@ A `gh` command that writes to a repository (`gh issue`, `pr`, `release`,
 `label`, `workflow`, `run`, `repo`, `cache`, `variable`, `secret`, `ruleset`
 or `attestation`, with any verb that is not a read) is checked against your
 own GitHub owners: the organizations and users whose repositories are yours.
-The repository comes from `-R`/`--repo` in any spelling, a `github.com`
-URL argument, or for `gh repo` and `gh issue transfer` an `OWNER/REPO`
-argument. When
+The repository comes from `-R`/`--repo` in any spelling, a repository URL
+argument (`github.com` or an Enterprise host), or for `gh repo` and `gh
+issue transfer` an `OWNER/REPO` argument. When
 it names an owner outside that list, hardened and supervised ask, and
 unattended allows `gh issue create`, `comment` and `edit` and denies the
 rest. Posting an issue upstream is how unattended work reports a bug it
@@ -193,10 +193,11 @@ split into another `-R` (`-R $REPO`, `-b $BODY`, `gh issue close $URL`,
 `gh {pr,create}`), cannot be checked, since a selector may be a URL, which
 gh prefers to `-R`, so hardened asks.
 Supervised and unattended allow it: there the gh broker holds
-the owner list and refuses what the guard could not read. `GH_REPO` counts as
-`-R` does. Without either a command goes to the current clone's repository
-(or the one `gh repo set-default` chose, itself a write) and is not
-checked, and `gh api` keeps its own rules.
+the owner list and refuses what the guard could not read. `GH_REPO` counts
+as `-R` does, with every value the line assigns it. Without either a
+command goes to the current clone's repository (or the one `gh repo
+set-default` chose, itself a write) and is not checked, and `gh api`
+keeps its own rules.
 
 The owners come from `AGENT_POLICY_GH_OWNERS` (comma separated) and from
 `~/.config/agent-policy/gh-owners`

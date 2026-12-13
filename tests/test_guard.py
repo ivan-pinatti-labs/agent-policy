@@ -453,6 +453,18 @@ class GhOwners(unittest.TestCase):
             with self.subTest(owners=owners):
                 self.assertEqual("deny", self.decide(f"echo upstream >> {owners}", self.env))
 
+    def test_a_settings_file_linked_elsewhere_is_protected_where_the_link_leads(self):
+        dots = self.config / "dots"
+        dots.mkdir()
+        (dots / "gh-owners").write_text("o\n")
+        folder = self.config / "agent-policy"
+        folder.mkdir()
+        (folder / "gh-owners").symlink_to(dots / "gh-owners")
+        link = folder / "gh-owners"
+        for command in (f"echo upstream >> {link}", f"rm {link}", f"cp /tmp/x {dots}/gh-owners"):
+            with self.subTest(command=command):
+                self.assertEqual("deny", self.decide(command, self.env))
+
     def test_the_settings_where_the_environment_moves_them_are_protected(self):
         owners = self.config / "agent-policy" / "gh-owners"
         for command in (f"echo upstream >> {owners}", f"rm {owners}", f"mv {owners} /tmp/x"):

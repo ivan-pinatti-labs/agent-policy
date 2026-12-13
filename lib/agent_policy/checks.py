@@ -248,6 +248,16 @@ def evaluate(
         for seg in segs
         for word in (list(seg.env) + (seg.words[1:] if seg.name in LINE_EXPORTERS else []))
     }
+    # Every value the line assigns to each name, in any of those forms.
+    ctx["line_values"] = {}
+    for seg in segs:
+        assigned = list(seg.env.items()) + [
+            tuple(word.split("=", 1))
+            for word in (seg.words[1:] if seg.name in LINE_EXPORTERS else [])
+            if "=" in word
+        ]
+        for name, value in assigned:
+            ctx["line_values"].setdefault(name.rstrip("+"), []).append(value)
     # A line that sets HOME moves `~` for the shell but not for this guard,
     # which reads it with the hook's HOME, so it is no better than a cd.
     ctx["moved"] = ctx["moved"] or "HOME" in ctx["line_env"]
@@ -1032,6 +1042,8 @@ def _writer(seg, ctx):
     name = seg.name
     if name in ("cp", "mv", "install", "rsync", "ln"):
         dests = list(_paths(args))[-1:]
+        if name != "rsync":  # rsync's -t keeps times
+            dests += _target_dirs(args)
     elif name in ("tee", "truncate"):
         dests = list(_paths(args))
     elif name == "dd":
@@ -1082,7 +1094,8 @@ def _writer(seg, ctx):
     if name == "mv":
         # mv removes what it moves, so a source the reader exempts (a tool
         # output, a memory note, the session's transcript) is still a write.
-        for token in list(_paths(args))[:-1]:
+        # With -t, the last operand is a source too.
+        for token in list(_paths(args))[: None if _target_dirs(args) else -1]:
             if _unresolved(token):
                 continue
             path = containers.expand(token, ctx["cwd"], ctx["home"])
@@ -1091,6 +1104,30 @@ def _writer(seg, ctx):
                 yield Finding("critical", f"mv moves {cred} away, which holds credentials")
             elif _settings_target(path, ctx):
                 yield Finding("critical", "mv moves the guard's own settings away")
+
+
+def _target_dirs(args):
+    """The folders cp, mv, install and ln write into through -t DIR,
+    -tDIR, a short cluster ending in t, or --target-directory[=DIR], which
+    they take abbreviated: the last operand is then a source."""
+    dirs = []
+    for i, arg in enumerate(args):
+        nxt = args[i + 1 : i + 2]
+        if arg == "--":
+            break
+        if arg.startswith("--") and "=" in arg:
+            if _long_prefix(arg.split("=", 1)[0], ("--target-directory",)):
+                dirs.append(arg.split("=", 1)[1])
+        elif arg.startswith("--"):
+            if _long_prefix(arg, ("--target-directory",)):
+                dirs += nxt
+        elif _short_cluster(arg) and "t" in arg:
+            # Letters before t are switches, or -S, whose suffix takes the
+            # rest of the word.
+            head, _, rest = arg[1:].partition("t")
+            if "S" not in head:
+                dirs += [rest] if rest else nxt
+    return dirs
 
 
 # Not sed: its -i takes a backup suffix that can name a path anywhere, and
@@ -1714,9 +1751,31 @@ GH_UPSTREAM_ISSUE = frozenset({"create", "comment", "edit"})
 # a mention rather than the repository the command acts on. -c and
 # --comment are text only where they are a comment: `gh pr review -c` is
 # --comment, which takes no value. -m (`gh pr merge --merge`) takes none.
-GH_TEXT_FLAGS = ("--body", "-b", "--title", "-t", "--notes", "-n", "--search", "-S", "--subject")
+GH_TEXT_FLAGS = (
+    "--body",
+    "-b",
+    "--title",
+    "-t",
+    "--notes",
+    "-n",
+    "--search",
+    "-S",
+    "--subject",
+    # File names and labels: values too, a label may look like a URL, and
+    # a file may be named `--`.
+    "--body-file",
+    "-F",
+    "--notes-file",
+    "--label",
+    "--add-label",
+    "--remove-label",
+)
 GH_COMMENT_FLAGS = ("--comment", "-c")
-GH_URL = re.compile(r"^(?:https?://)?(?:www\.)?github\.com/([^/\s]+)/[^/\s]+(?:/\S*)?$", re.I)
+# A repository URL: github.com, with or without its scheme, or any host with
+# one (GitHub Enterprise).
+GH_URL = re.compile(
+    r"^(?:https?://[^/\s]+|(?:www\.)?github\.com)/([^/\s]+)/[^/\s]+(?:/\S*)?$", re.I
+)
 # A repository given as an argument ([HOST/]OWNER/REPO), as `gh repo` takes it.
 GH_REPO_ARG = re.compile(r"^(?:[^/\s]+/)?([^/\s]+)/[^/\s]+$")
 
@@ -1752,9 +1811,10 @@ def policy_settings(env):
     folders = {os.path.join(home, ".config", "agent-policy")}
     if env.get("XDG_CONFIG_HOME"):
         folders.add(os.path.join(env["XDG_CONFIG_HOME"], "agent-policy"))
-    # A folder linked elsewhere (a dotfiles checkout) is written where the
-    # link leads.
-    return tuple(sorted(folders | {os.path.realpath(f) for f in folders}))
+    # A folder or a file in it linked elsewhere (a dotfiles checkout) is
+    # written where the link leads.
+    files = {os.path.join(f, n) for f in folders for n in POLICY_SETTING_NAMES - {"agent-policy"}}
+    return tuple(sorted(folders | {os.path.realpath(p) for p in folders | files}))
 
 
 def _settings_target(path, ctx):
@@ -1820,11 +1880,20 @@ def _gh_read(words):
         if positional[:1] in (["pr"], ["issue"]) and positional[1:2] in (["close"], ["reopen"]):
             text += GH_COMMENT_FLAGS
         if word == "--":
-            # After it, only selectors, a URL among them.
-            for word in words[i + 1 :]:
+            # After it, only selectors, a URL among them. It may also be the
+            # value of an option the guard takes for a switch (`-H -- -R
+            # up/r`), so an -R after it still counts.
+            after = words[i + 1 :]
+            for j, word in enumerate(after):
                 url = GH_URL.match(word)
                 if url:
                     repos.append((url.group(1).lower(), _expands([url.group(1)])))
+                elif word in ("-R", "--repo") and j + 1 < len(after):
+                    repos.append(_gh_owner(after[j + 1]))
+                elif word.startswith("--repo="):
+                    repos.append(_gh_owner(word.split("=", 1)[1]))
+                elif _gh_cluster_repo(word, ()):
+                    repos.append(_gh_owner(_gh_cluster_repo(word, ())))
                 positional.append(word)
             break
         if _gh_repo_flag(word, text):
@@ -1861,12 +1930,19 @@ def _gh_upstream(seg, ctx):
         return
     repos, positional, flagged = _gh_read(seg.words[1:])
     # GH_REPO points gh at a repository as -R does, unless an -R overrides
-    # it. Set by another command on the line (`export GH_REPO=...;`), or by
-    # a setter the guard does not follow, its value is not known here.
+    # it. Every value the line assigns it counts, wherever on the line (a
+    # statement of its own, `GH_REPO=x;`, keeps it exported). Set by a
+    # setter the guard does not follow, its value is not known here.
     env_repo = seg.env.get("GH_REPO", ctx["env"].get("GH_REPO", ""))
-    repos += [r for r in [_gh_owner(env_repo)] if env_repo and r and not flagged]
+    env_repos = [env_repo, *ctx.get("line_values", {}).get("GH_REPO", [])]
+    if not flagged:
+        repos += [r for r in map(_gh_owner, filter(None, env_repos)) if r]
     env_unknown = not flagged and (
-        ("GH_REPO" in ctx.get("line_env", ()) and "GH_REPO" not in seg.env)
+        (
+            "GH_REPO" in ctx.get("line_env", ())
+            and "GH_REPO" not in seg.env
+            and "GH_REPO" not in ctx.get("line_values", {})
+        )
         or ctx.get("sets_variables", False)
     )
     # A group the shell expands may hold the verb too (`gh {pr,create}`).
