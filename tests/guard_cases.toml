@@ -694,7 +694,7 @@ command = "gh pr list -R $REPO"
 expect = "none"
 [[case]]
 command = "gh pr merge 12 --auto -d -R $REPO"
-expect = "none"
+expect = "ask"  # not for -d: a repository named through a variable may be upstream
 [[case]]
 command = "gh pr close 12 -d -R $REPO"
 expect = "deny"
@@ -759,6 +759,118 @@ expect = "deny"  # the parser keeps no quotes: a $ is a variable to it
 [[case]]
 command = "gh pr close 12 -R $REPO"
 expect = "deny"  # unquoted, the value could split into -d
+
+# gh writes outside the user's own GitHub owners (AGENT_POLICY_GH_OWNERS is
+# "o, Own-Org" here). A person sees what goes out under their name before it
+# does; unattended allows only an issue post, which the airlock's gh broker
+# checks for anything private and caps per day.
+[[case]]
+command = "gh issue create -R upstream/r --title t --body-file -"
+expect = "ask"
+[[case]]
+command = "gh issue create -R upstream/r --title t --body-file -"
+mode = "supervised"
+expect = "ask"
+[[case]]
+command = "gh issue create -R upstream/r --title t --body-file -"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "gh -R upstream/r issue create --title t --body-file -"
+expect = "ask"  # -R before the command
+[[case]]
+command = "gh issue create --repo=upstream/r -t t -b body"
+expect = "ask"
+[[case]]
+command = "gh issue create -Rup/r -t t -b body"
+expect = "ask"
+[[case]]
+command = "gh issue create -R github.com/upstream/r -t t -b body"
+expect = "ask"  # [HOST/]OWNER/REPO
+[[case]]
+command = "gh issue create -R https://github.com/upstream/r -t t -b body"
+expect = "ask"
+[[case]]
+command = "gh issue comment https://github.com/upstream/r/issues/4 --body-file -"
+expect = "ask"
+[[case]]
+command = "gh issue comment https://github.com/upstream/r/issues/4 --body-file -"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "gh issue edit 4 -R upstream/r --body-file -"
+expect = "ask"
+[[case]]
+command = "gh issue edit 4 -R upstream/r --body-file -"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "gh issue create -R OWN-ORG/r -t t -b body"
+expect = "none"  # owners match whatever their case
+[[case]]
+command = "gh issue create -R o/r -t t -b https://github.com/upstream/r/issues/1"
+expect = "none"  # a URL in a body is a mention, not where it posts
+[[case]]
+command = "gh issue comment 4 -R o/r --body=https://github.com/upstream/r/issues/1"
+expect = "none"
+[[case]]
+command = "gh issue create -t t -b body"
+expect = "none"  # no repository named: the checkout's own
+[[case]]
+command = "gh issue view 4 -R upstream/r"
+expect = "none"  # reads stay reads
+[[case]]
+command = "gh pr checks 2 -R upstream/r"
+expect = "none"
+[[case]]
+command = "gh search issues --repo upstream/r crash"
+expect = "none"
+[[case]]
+command = "gh issue create -R o/r -R upstream/r -t t -b body"
+expect = "ask"  # any outside repository counts
+[[case]]
+command = "gh pr create -R upstream/r --fill"
+expect = "ask"
+[[case]]
+command = "gh pr create -R upstream/r --fill"
+mode = "unattended"
+expect = "deny"  # only an issue post goes upstream unattended
+[[case]]
+command = "gh pr comment https://github.com/upstream/r/pull/2 -b hi"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh issue close 4 -R upstream/r"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh release create v1 -R upstream/r --notes n"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh label create x -R upstream/r"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh issue create -R o/$NAME -t t -b body"
+expect = "none"  # the owner is known; only the name expands
+[[case]]
+command = "gh issue create -R {upstream,o}/r -t t -b body"
+expect = "ask"
+[[case]]
+command = "gh issue comment https://github.com/$OWNER/r/issues/4 -b hi"
+expect = "ask"
+[[case]]
+command = "gh issue create -R $REPO -t t -b body"
+expect = "ask"  # whose repository a variable names cannot be told
+[[case]]
+command = "gh issue create -R $REPO -t t -b body"
+mode = "supervised"
+expect = "none"  # the gh broker holds the owners there
+[[case]]
+command = "gh issue create -R $REPO -t t -b body"
+mode = "unattended"
+expect = "none"
 
 # curl
 [[case]]

@@ -108,6 +108,9 @@ Then, once per machine:
 - List any live deployment agents must never stop or exec into, one folder
   per line, in `~/.config/agent-policy/protected-paths`
   ([docs/OPERATIONS.md](docs/OPERATIONS.md#protected-deployments)).
+- List your own GitHub organizations and users, one per line, in
+  `~/.config/agent-policy/gh-owners`, so a write to anyone else's repository
+  asks ([docs/OPERATIONS.md](docs/OPERATIONS.md#your-github-owners)).
 - Tell the agents about the hand-off and the scratchpad in your global
   instructions ([docs/OPERATIONS.md](docs/OPERATIONS.md#telling-agents-about-it)).
 

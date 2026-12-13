@@ -78,6 +78,11 @@ MODE_SEVERITY = {
         # and resolved threads, the only ones the gh broker passes.
         "graphql-mutation": "low",
         "gh-api-write": "low",
+        # A repository named through an expansion: the gh broker holds writes
+        # to the owners, and checks an upstream issue post itself. An upstream
+        # write the guard can read still asks: what goes out under the user's
+        # name is a judgment.
+        "gh-repo-unresolved": "low",
     },
     "unattended": {
         "unresolved-read": "low",
@@ -89,6 +94,11 @@ MODE_SEVERITY = {
         "branch-delete": "low",
         "graphql-mutation": "low",
         "gh-api-write": "low",
+        # Opening, commenting on or editing an issue in a public repository
+        # outside the user's owners, which the gh broker checks for anything
+        # private and caps per day; any other upstream write stays denied.
+        "gh-upstream-issue": "low",
+        "gh-repo-unresolved": "low",
     },
 }
 
@@ -198,6 +208,7 @@ def evaluate(
         "env": env,
         "inspect": inspector,
         "protected": containers.protected_paths(env),
+        "gh_owners": gh_owners(env),
         "transcript": transcript if isinstance(transcript, str) and transcript else None,
     }
     unparsed = Finding(
@@ -1647,6 +1658,148 @@ def _gh(seg, ctx):
         a in ("-t", "--show-token") or (_short_cluster(a) and "t" in a) for a in args[2:]
     ):
         yield Finding("critical", "gh auth status --show-token prints the GitHub token")
+    if not expanded:
+        yield from _gh_upstream(seg.words[1:], args, ctx)
+
+
+# The gh command groups that act on one repository, and the verbs among them
+# that only read it. Every other verb of these groups may write to it.
+GH_REPO_GROUPS = frozenset(
+    {
+        "issue",
+        "pr",
+        "release",
+        "label",
+        "workflow",
+        "run",
+        "repo",
+        "cache",
+        "variable",
+        "secret",
+        "ruleset",
+        "attestation",
+    }
+)
+GH_READ_VERBS = frozenset(
+    {"view", "list", "status", "checks", "diff", "download", "watch", "clone", "verify", "get"}
+)
+# An issue post outside the owners: the one upstream write unattended allows,
+# since the environment it runs in checks what the post says.
+GH_UPSTREAM_ISSUE = frozenset({"create", "comment", "edit"})
+# Flags whose value is free text (a body, a title, a search), where a URL is
+# a mention rather than the repository the command acts on.
+GH_TEXT_FLAGS = (
+    "--body",
+    "-b",
+    "--title",
+    "-t",
+    "--notes",
+    "-n",
+    "--comment",
+    "-c",
+    "--search",
+    "-S",
+    "--subject",
+    "--message",
+    "-m",
+)
+GH_URL = re.compile(r"^(?:https?://)?(?:www\.)?github\.com/([^/\s]+)/[^/\s]+(?:/\S*)?$", re.I)
+
+
+def gh_owners(env):
+    """The GitHub users and organizations whose repositories are the user's
+    own, lower cased: AGENT_POLICY_GH_OWNERS (comma separated) plus one per
+    line in $XDG_CONFIG_HOME/agent-policy/gh-owners. Machine specific, so
+    never committed. Empty when neither names one, and the upstream check
+    is then off."""
+    home = env.get("HOME", os.path.expanduser("~"))
+    owners = env.get("AGENT_POLICY_GH_OWNERS", "").split(",")
+    config = os.path.join(
+        env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "agent-policy", "gh-owners"
+    )
+    try:
+        with open(config, encoding="utf-8") as handle:
+            owners += handle.read().splitlines()
+    except OSError:
+        pass
+    owners = (o.strip().lower() for o in owners)
+    return frozenset(o for o in owners if o and not o.startswith("#"))
+
+
+def _gh_repos(words):
+    """The repositories a gh command names, as (owner, expands): every
+    -R/--repo value, before the command or after it, and every argument
+    that is a GitHub URL on its own (`gh issue comment <url>`), but not a
+    URL given as the value of a free text flag. An owner the shell may
+    expand comes back with expands set; an expansion in the repository's
+    name alone leaves the owner known."""
+    found, skip = [], False
+    for i, word in enumerate(words):
+        if skip:
+            skip = False
+            continue
+        if word in GH_TEXT_FLAGS:
+            skip = True
+            continue
+        if word.startswith(tuple(f + "=" for f in GH_TEXT_FLAGS if f.startswith("--"))):
+            continue
+        value = None
+        if word in ("-R", "--repo"):
+            value = words[i + 1] if i + 1 < len(words) else ""
+            skip = True
+        elif word.startswith("--repo="):
+            value = word.split("=", 1)[1]
+        elif word.startswith("-R") and len(word) > 2:
+            value = word[2:].lstrip("=")
+        if value is not None:
+            # gh takes -R as [HOST/]OWNER/REPO, and a URL too.
+            url = GH_URL.match(value)
+            parts = value.split("/")
+            owner = url.group(1) if url else (parts[-2] if len(parts) > 1 else value)
+            found.append((owner.lower(), _expands([owner])))
+            continue
+        url = GH_URL.match(word)
+        if url:
+            found.append((url.group(1).lower(), _expands([url.group(1)])))
+    return found
+
+
+def _gh_upstream(words, args, ctx):
+    """A write to a repository outside the user's own GitHub owners asks,
+    for a person to see what goes out under their name: an issue post the
+    environment checks is allowed unattended, every other write is not.
+    Off when no owners are configured (gh_owners)."""
+    owners = ctx.get("gh_owners")
+    if not owners or args[:1] == ["api"] or len(args) < 2:
+        return
+    group, verb = args[0], args[1]
+    if group not in GH_REPO_GROUPS or verb in GH_READ_VERBS or verb.startswith("-"):
+        return
+    named = _gh_repos(words)
+    if any(expands for _, expands in named):
+        yield Finding(
+            "high",
+            f"gh {group} {verb} names its repository through an expansion, so whether it is"
+            " one of your own cannot be told",
+            "gh-repo-unresolved",
+        )
+        return
+    outside = sorted({owner for owner, _ in named if owner not in owners})
+    if not outside:
+        return
+    if group == "issue" and verb in GH_UPSTREAM_ISSUE:
+        yield Finding(
+            "high",
+            f"gh issue {verb} posts publicly to {', '.join(outside)}, outside your own GitHub"
+            " owners",
+            "gh-upstream-issue",
+        )
+    else:
+        yield Finding(
+            "high",
+            f"gh {group} {verb} writes to {', '.join(outside)}, outside your own GitHub owners",
+            "gh-upstream-write",
+        )
 
 
 def _gh_without_repo(args):

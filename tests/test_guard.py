@@ -18,6 +18,7 @@ from agent_policy.checks import approve, evaluate
 ENV = {
     "HOME": "/home/user",
     "AGENT_POLICY_PROTECTED": "/home/user/live",
+    "AGENT_POLICY_GH_OWNERS": "o, Own-Org",
     "XDG_CONFIG_HOME": "/nonexistent",
 }
 CONTAINERS = {
@@ -393,6 +394,49 @@ class NamedFiles(unittest.TestCase):
 
         with mock.patch.object(containers.subprocess, "run", side_effect=OSError("no git")):
             self.assertEqual("ask", self.decide("git restore a.txt"))
+
+
+class GhOwners(unittest.TestCase):
+    """Where the guard learns the user's own GitHub owners, and what it does
+    without them. The cases in guard_cases.toml run with
+    AGENT_POLICY_GH_OWNERS set."""
+
+    UPSTREAM = "gh issue create -R upstream/r --title t --body-file -"
+
+    def setUp(self):
+        import tempfile
+
+        self.config = Path(tempfile.mkdtemp())
+        self.env = {"HOME": "/home/user", "XDG_CONFIG_HOME": str(self.config)}
+
+    def tearDown(self):
+        import shutil
+
+        shutil.rmtree(self.config)
+
+    def decide(self, command, env, mode="hardened"):
+        finding = evaluate(command, "/work/project", env=env, inspector=fake_inspect, mode=mode)
+        return finding.decision if finding else "none"
+
+    def test_no_owners_turns_the_check_off(self):
+        self.assertEqual("none", self.decide(self.UPSTREAM, self.env))
+        self.assertEqual("none", self.decide("gh pr create -R upstream/r --fill", self.env))
+
+    def test_owners_from_the_config_file(self):
+        folder = self.config / "agent-policy"
+        folder.mkdir()
+        (folder / "gh-owners").write_text("# mine\n  # indented\n Own-Org \n\n")
+        self.assertEqual("ask", self.decide(self.UPSTREAM, self.env))
+        self.assertEqual("none", self.decide("gh issue create -R own-org/r -t t", self.env))
+
+    def test_owners_from_the_environment_add_to_the_file(self):
+        folder = self.config / "agent-policy"
+        folder.mkdir()
+        (folder / "gh-owners").write_text("own-org\n")
+        env = dict(self.env, AGENT_POLICY_GH_OWNERS="upstream")
+        self.assertEqual("none", self.decide(self.UPSTREAM, env))
+        self.assertEqual("none", self.decide("gh issue create -R own-org/r -t t", env))
+        self.assertEqual("ask", self.decide("gh issue create -R third/r -t t", env))
 
 
 class HookProtocol(unittest.TestCase):
