@@ -130,8 +130,9 @@ unattended takes only an issue there
 sessions. The file is `$XDG_CONFIG_HOME/agent-policy/gh-owners` when the
 agent's environment sets `XDG_CONFIG_HOME`, as for `protected-paths`. A `#`
 starts a comment. With no owners the check is off. A file that is there
-but cannot be read keeps it on, and every `gh` write that names a
-repository then asks. The file is per machine and never committed, and the
+but cannot be read keeps it on: it adds no owner, so a `gh` write that
+names a repository asks unless `AGENT_POLICY_GH_OWNERS` lists its owner,
+and unattended still takes an issue there. The file is per machine and never committed, and the
 guard refuses a command that writes into, removes or mounts over
 `~/.config/agent-policy/`, by any spelling including a glob, so an agent
 cannot add an owner to it, nor a protected path.

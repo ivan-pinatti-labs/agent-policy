@@ -20,6 +20,7 @@ a hook.
 """
 
 import fnmatch
+import glob
 import os
 import re
 from dataclasses import dataclass
@@ -1109,6 +1110,20 @@ def _writer(seg, ctx):
                 yield Finding("critical", "mv moves the guard's own settings away")
 
 
+# The options of cp, mv, install and ln that take a value: -S and --suffix a
+# backup suffix, -t a folder, and install's -g, -m, -o and --strip-program
+# (none of those letters is an option of the other three).
+TARGET_DIR_SHORT_VALUES = ("S", "t", "g", "m", "o")
+TARGET_DIR_LONG_VALUES = (
+    "--suffix",
+    "--target-directory",
+    "--strip-program",
+    "--group",
+    "--mode",
+    "--owner",
+)
+
+
 def _target_dirs(args):
     """The folders cp, mv, install and ln write into through -t DIR,
     -tDIR, a short cluster ending in t, or --target-directory[=DIR], which
@@ -1117,14 +1132,8 @@ def _target_dirs(args):
     for i, arg in enumerate(args):
         nxt = args[i + 1 : i + 2]
         if skip:
+            # The value of the option before, even `--` or `-t`.
             skip = False
-            continue
-        # -S and --suffix take the next word as the backup suffix, even `--`,
-        # and install's --strip-program takes it as a program.
-        if (_short_cluster(arg) and arg.endswith("S") and "t" not in arg) or (
-            "=" not in arg and _long_prefix(arg, ("--suffix", "--strip-program"))
-        ):
-            skip = True
             continue
         if arg == "--":
             break
@@ -1134,12 +1143,17 @@ def _target_dirs(args):
         elif arg.startswith("--"):
             if _long_prefix(arg, ("--target-directory",)):
                 dirs += nxt
-        elif _short_cluster(arg) and "t" in arg:
-            # Letters before t are switches, or -S, whose suffix takes the
-            # rest of the word.
-            head, _, rest = arg[1:].partition("t")
-            if "S" not in head:
-                dirs += [rest] if rest else nxt
+            skip = _long_prefix(arg, TARGET_DIR_LONG_VALUES)
+        elif _short_cluster(arg):
+            # Letters are switches up to the first that takes a value, which
+            # takes the rest of the word, or the next word when none is left.
+            for j, letter in enumerate(arg[1:], 2):
+                if letter in TARGET_DIR_SHORT_VALUES:
+                    rest = arg[j:]
+                    if letter == "t":
+                        dirs += [rest] if rest else nxt
+                    skip = not rest
+                    break
     return dirs
 
 
@@ -1857,6 +1871,60 @@ def _glob_reaches(pattern, folder):
     return all(_glob_match(t, p) for t, p in zip(target, parts, strict=False))
 
 
+BRACE = re.compile(r"\{([^{}]*)\}")
+BRACE_SEQUENCE = re.compile(r"(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.-?\d+)?")
+# Past this many words a brace is taken to reach the settings.
+BRACE_LIMIT = 1024
+
+
+def _brace_words(pattern):
+    """The words the shell expands the braces in `pattern` to, innermost
+    first: `{a,b}` lists, and `{1..3}` or `{a..c}` sequences (a step is
+    ignored, so a stepped one yields more words, never fewer)."""
+    words, done = [pattern], []
+    while words:
+        word = words.pop()
+        match = next(
+            (m for m in BRACE.finditer(word) if "," in m[1] or BRACE_SEQUENCE.fullmatch(m[1])),
+            None,
+        )
+        if not match:
+            done.append(word)
+            continue
+        seq = BRACE_SEQUENCE.fullmatch(match[1])
+        if not seq:
+            items = match[1].split(",")
+        elif seq[1].lstrip("-").isdigit() and seq[2].lstrip("-").isdigit():
+            low, high = sorted((int(seq[1]), int(seq[2])))
+            items = [str(n) for n in range(low, min(high, low + BRACE_LIMIT) + 1)]
+        else:
+            low, high = sorted((ord(seq[1][0]), ord(seq[2][0])))
+            items = [chr(n) for n in range(low, high + 1)]
+        words += [word[: match.start()] + item + word[match.end() :] for item in items]
+        if len(words) + len(done) > BRACE_LIMIT:
+            return None
+    return done
+
+
+def _glob_matches(words):
+    """The paths the shell could expand brace `words` to: each word without
+    a glob as it is, and each match of one that exists, hidden ones included
+    (the shell may be set to match them). A glob that matches nothing stays
+    literal, and the command then fails to find the folder it names."""
+    for word in words:
+        if any(c in word for c in "*?["):
+            yield from glob.iglob(word, include_hidden=True)
+        else:
+            yield word
+
+
+def _settings_under(path, ctx):
+    return any(
+        containers.under(path, folder) or containers.under(folder, path)
+        for folder in ctx.get("settings", ())
+    )
+
+
 def _settings_target(path, ctx):
     """Whether `path` is in, or holds, a folder of the guard's own settings,
     whose files widen what it lets through (an owner) or turn a check off."""
@@ -1868,12 +1936,15 @@ def _settings_target(path, ctx):
     if any(c in path for c in GLOB_CHARS):
         # The shell expands a glob or a brace before the command runs, so
         # the pattern counts if it can name a settings folder, a folder
-        # above one, or a file in one.
-        return any(_glob_reaches(path, folder) for folder in ctx.get("settings", ()))
-    return any(
-        containers.under(path, folder) or containers.under(folder, path)
-        for folder in ctx.get("settings", ())
-    )
+        # above one, or a file in one, as spelled or through a link it
+        # matches. Past BRACE_LIMIT words it is taken to.
+        if any(_glob_reaches(path, folder) for folder in ctx.get("settings", ())):
+            return True
+        words = _brace_words(path)
+        return words is None or any(
+            _settings_under(os.path.realpath(match), ctx) for match in _glob_matches(words)
+        )
+    return _settings_under(path, ctx)
 
 
 def _gh_cluster_repo(word, text):

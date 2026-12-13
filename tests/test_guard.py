@@ -476,6 +476,26 @@ class GhOwners(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual("deny", self.decide(command, self.env))
 
+    def test_a_pattern_through_a_link_to_the_settings_is_refused(self):
+        """The shell expands a glob or a brace onto the link, which the
+        settings folder's own spelling would not match."""
+        folder = self.config / "agent-policy"
+        folder.mkdir()
+        (folder / "gh-owners").write_text("o\n")
+        (self.config / "shared").symlink_to(folder)
+        (self.config / "deep").mkdir()
+        (self.config / "deep" / "l1").symlink_to(folder)
+        for command in (
+            f"echo upstream >> {self.config}/sh*/gh-owners",
+            f"echo upstream >> {self.config}/shared/{{gh-owners,x}}",
+            f"rm {self.config}/shared/gh-owner{{r..s}}",
+            f"rm {self.config}/deep/l1/x{{0..2}}",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual("deny", self.decide(command, self.env))
+        self.assertEqual("none", self.decide(f"rm {self.config}/deep/l*/x", self.env))
+        self.assertEqual("none", self.decide(f"rm {self.config}/deep/{{a,b}}", self.env))
+
     def test_an_owners_file_that_cannot_be_read_keeps_the_check_on(self):
         # A folder in its place stands for any read error (`chmod 000` too,
         # which a test running as root would read through).
