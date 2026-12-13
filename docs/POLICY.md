@@ -180,14 +180,18 @@ A `gh` command that writes to a repository (`gh issue`, `pr`, `release`,
 `label`, `workflow`, `run`, `repo`, `cache`, `variable`, `secret`, `ruleset`
 or `attestation`, with any verb that is not a read) is checked against your
 own GitHub owners: the organizations and users whose repositories are yours.
-The repository comes from `-R`/`--repo` or a `github.com` URL argument. When
+The repository comes from `-R`/`--repo` in any spelling, a `github.com`
+URL argument, or for `gh repo` and `gh issue transfer` an `OWNER/REPO`
+argument. When
 it names an owner outside that list, hardened and supervised ask, and
 unattended allows `gh issue create`, `comment` and `edit` and denies the
 rest. Posting an issue upstream is how unattended work reports a bug it
 found; a pull request, a release or a label there is not part of that.
 
-A repository named through a variable (`-R $REPO`) cannot be checked, so
-hardened asks. Supervised and unattended allow it: there the gh broker holds
+A repository, command or selector the shell expands (`-R $REPO`,
+`gh issue close $URL`, `gh {pr,create}`) cannot be checked, since a
+selector may be a URL, which gh prefers to `-R`, so hardened asks.
+Supervised and unattended allow it: there the gh broker holds
 the owner list and refuses what the guard could not read. Without `-R` a
 command goes to the current clone's repository and is not checked, and
 `gh api` keeps its own rules.

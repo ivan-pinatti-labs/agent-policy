@@ -1659,11 +1659,12 @@ def _gh(seg, ctx):
     ):
         yield Finding("critical", "gh auth status --show-token prints the GitHub token")
     if not expanded:
-        yield from _gh_upstream(seg.words[1:], args, ctx)
+        yield from _gh_upstream(seg.words[1:], ctx)
 
 
 # The gh command groups that act on one repository, and the verbs among them
-# that only read it. Every other verb of these groups may write to it.
+# that only read it, or touch only the local checkout. Every other verb of
+# these groups may write to it.
 GH_REPO_GROUPS = frozenset(
     {
         "issue",
@@ -1681,37 +1682,45 @@ GH_REPO_GROUPS = frozenset(
     }
 )
 GH_READ_VERBS = frozenset(
-    {"view", "list", "status", "checks", "diff", "download", "watch", "clone", "verify", "get"}
+    {
+        "view",
+        "list",
+        "status",
+        "checks",
+        "diff",
+        "download",
+        "watch",
+        "clone",
+        "verify",
+        "verify-asset",
+        "get",
+        "check",
+        "checkout",
+    }
 )
+# Groups nested one level down (`gh repo deploy-key list`): their verb is
+# the word after them.
+GH_NESTED = frozenset({"deploy-key", "autolink", "gitignore", "license"})
 # An issue post outside the owners: the one upstream write unattended allows,
 # since the environment it runs in checks what the post says.
 GH_UPSTREAM_ISSUE = frozenset({"create", "comment", "edit"})
 # Flags whose value is free text (a body, a title, a search), where a URL is
-# a mention rather than the repository the command acts on.
-GH_TEXT_FLAGS = (
-    "--body",
-    "-b",
-    "--title",
-    "-t",
-    "--notes",
-    "-n",
-    "--comment",
-    "-c",
-    "--search",
-    "-S",
-    "--subject",
-    "--message",
-    "-m",
-)
+# a mention rather than the repository the command acts on. -c and
+# --comment are text only where they are a comment: `gh pr review -c` is
+# --comment, which takes no value. -m (`gh pr merge --merge`) takes none.
+GH_TEXT_FLAGS = ("--body", "-b", "--title", "-t", "--notes", "-n", "--search", "-S", "--subject")
+GH_COMMENT_FLAGS = ("--comment", "-c")
 GH_URL = re.compile(r"^(?:https?://)?(?:www\.)?github\.com/([^/\s]+)/[^/\s]+(?:/\S*)?$", re.I)
+# A repository given as an argument ([HOST/]OWNER/REPO), as `gh repo` takes it.
+GH_REPO_ARG = re.compile(r"^(?:[^/\s]+/)?([^/\s]+)/[^/\s]+$")
 
 
 def gh_owners(env):
     """The GitHub users and organizations whose repositories are the user's
     own, lower cased: AGENT_POLICY_GH_OWNERS (comma separated) plus one per
-    line in $XDG_CONFIG_HOME/agent-policy/gh-owners. Machine specific, so
-    never committed. Empty when neither names one, and the upstream check
-    is then off."""
+    line in $XDG_CONFIG_HOME/agent-policy/gh-owners, where `#` starts a
+    comment. Machine specific, so never committed. Empty when neither names
+    one, and the upstream check is then off."""
     home = env.get("HOME", os.path.expanduser("~"))
     owners = env.get("AGENT_POLICY_GH_OWNERS", "").split(",")
     config = os.path.join(
@@ -1719,86 +1728,118 @@ def gh_owners(env):
     )
     try:
         with open(config, encoding="utf-8") as handle:
-            owners += handle.read().splitlines()
+            owners += [line.split("#", 1)[0] for line in handle.read().splitlines()]
     except OSError:
         pass
-    owners = (o.strip().lower() for o in owners)
-    return frozenset(o for o in owners if o and not o.startswith("#"))
+    return frozenset(o.strip().lower() for o in owners if o.strip())
 
 
-def _gh_repos(words):
-    """The repositories a gh command names, as (owner, expands): every
-    -R/--repo value, before the command or after it, and every argument
-    that is a GitHub URL on its own (`gh issue comment <url>`), but not a
-    URL given as the value of a free text flag. An owner the shell may
-    expand comes back with expands set; an expansion in the repository's
-    name alone leaves the owner known."""
-    found, skip = [], False
-    for i, word in enumerate(words):
-        if skip:
-            skip = False
-            continue
-        if word in GH_TEXT_FLAGS:
-            skip = True
-            continue
-        if word.startswith(tuple(f + "=" for f in GH_TEXT_FLAGS if f.startswith("--"))):
-            continue
-        value = None
-        if word in ("-R", "--repo"):
-            value = words[i + 1] if i + 1 < len(words) else ""
-            skip = True
-        elif word.startswith("--repo="):
-            value = word.split("=", 1)[1]
-        elif word.startswith("-R") and len(word) > 2:
-            value = word[2:].lstrip("=")
-        if value is not None:
-            # gh takes -R as [HOST/]OWNER/REPO, and a URL too.
-            url = GH_URL.match(value)
-            parts = value.split("/")
-            owner = url.group(1) if url else (parts[-2] if len(parts) > 1 else value)
-            found.append((owner.lower(), _expands([owner])))
-            continue
-        url = GH_URL.match(word)
-        if url:
-            found.append((url.group(1).lower(), _expands([url.group(1)])))
-    return found
+def _gh_repo_flag(word):
+    """Whether a word is -R/--repo in any spelling, a short cluster holding
+    R (`-sR`, `-dRo/r`) included."""
+    return (
+        word in ("-R", "--repo")
+        or word.startswith("--repo=")
+        or (_short_cluster(word) and "R" in word[1:] and word[1:].isascii())
+    )
 
 
-def _gh_upstream(words, args, ctx):
+def _gh_owner(value):
+    """(owner, expands) of a -R value ([HOST/]OWNER/REPO or a URL), or None
+    for an empty one."""
+    url = GH_URL.match(value)
+    parts = value.split("/")
+    owner = url.group(1) if url else (parts[-2] if len(parts) > 1 else value)
+    return (owner.lower(), _expands([owner])) if owner else None
+
+
+def _gh_read(words):
+    """The words of a gh command read for the upstream check: (repos,
+    positional). repos are the -R/--repo values, in any spelling and before
+    the command or after it, and the GitHub URLs given as arguments, as
+    (owner, expands). positional are the words that are neither an option
+    nor the value of a free text option, the command's own words first. A
+    word that is an -R in any spelling is never taken for a text value, so
+    a flag the guard thinks takes one cannot hide it."""
+    repos, positional, i = [], [], 0
+    while i < len(words):
+        word = words[i]
+        nxt = words[i + 1] if i + 1 < len(words) else ""
+        text = GH_TEXT_FLAGS
+        if positional[:1] in (["pr"], ["issue"]) and positional[1:2] in (["close"], ["reopen"]):
+            text += GH_COMMENT_FLAGS
+        if word == "--":
+            positional += words[i + 1 :]
+            break
+        if _gh_repo_flag(word):
+            if word.startswith("--repo="):
+                value, i = word.split("=", 1)[1], i + 1
+            elif word in ("-R", "--repo"):
+                value, i = nxt, i + 2
+            else:
+                rest = word[word.index("R", 1) + 1 :]
+                value, i = (rest.lstrip("="), i + 1) if rest else (nxt, i + 2)
+            repos.append(_gh_owner(value))
+        elif word in text and not _gh_repo_flag(nxt):
+            i += 2
+        elif word.startswith("-") and len(word) > 1:
+            i += 1
+        else:
+            url = GH_URL.match(word)
+            if url:
+                repos.append((url.group(1).lower(), _expands([url.group(1)])))
+            positional.append(word)
+            i += 1
+    return [r for r in repos if r], positional
+
+
+def _gh_upstream(words, ctx):
     """A write to a repository outside the user's own GitHub owners asks,
     for a person to see what goes out under their name: an issue post the
-    environment checks is allowed unattended, every other write is not.
-    Off when no owners are configured (gh_owners)."""
+    environment checks is allowed unattended, every other write is not. A
+    write whose repository, command or selector the shell expands cannot be
+    told, and says so. Off when no owners are configured (gh_owners)."""
     owners = ctx.get("gh_owners")
-    if not owners or args[:1] == ["api"] or len(args) < 2:
+    if not owners:
         return
-    group, verb = args[0], args[1]
-    if group not in GH_REPO_GROUPS or verb in GH_READ_VERBS or verb.startswith("-"):
+    repos, positional = _gh_read(words)
+    # A group the shell expands may hold the verb too (`gh {pr,create}`).
+    if positional[:1] == ["api"] or len(positional) < 2 - _expands(positional[:1]):
         return
-    named = _gh_repos(words)
-    if any(expands for _, expands in named):
+    group, verb, rest = positional[0], (positional[1:2] or [""])[0], positional[2:]
+    nested = verb in GH_NESTED and bool(rest)
+    if nested:
+        verb, rest = rest[0], rest[1:]
+    unknown = _expands([group]) or _expands([verb])
+    if not unknown and (group not in GH_REPO_GROUPS or verb in GH_READ_VERBS):
+        return
+    # `gh repo edit OWNER/REPO`, `gh issue transfer 4 OWNER/REPO`.
+    if (group == "repo" and not nested) or (group, verb) == ("issue", "transfer"):
+        for word in rest:
+            match = GH_REPO_ARG.match(word)
+            if match and not GH_URL.match(word):
+                repos.append((match.group(1).lower(), _expands([match.group(1)])))
+    command = f"gh {group} {verb}"
+    outside = sorted({owner for owner, expands in repos if not expands and owner not in owners})
+    if outside and group == "issue" and verb in GH_UPSTREAM_ISSUE:
         yield Finding(
             "high",
-            f"gh {group} {verb} names its repository through an expansion, so whether it is"
-            " one of your own cannot be told",
-            "gh-repo-unresolved",
-        )
-        return
-    outside = sorted({owner for owner, _ in named if owner not in owners})
-    if not outside:
-        return
-    if group == "issue" and verb in GH_UPSTREAM_ISSUE:
-        yield Finding(
-            "high",
-            f"gh issue {verb} posts publicly to {', '.join(outside)}, outside your own GitHub"
-            " owners",
+            f"{command} posts publicly to {', '.join(outside)}, outside your own GitHub owners",
             "gh-upstream-issue",
         )
-    else:
+    elif outside:
         yield Finding(
             "high",
-            f"gh {group} {verb} writes to {', '.join(outside)}, outside your own GitHub owners",
+            f"{command} writes to {', '.join(outside)}, outside your own GitHub owners",
             "gh-upstream-write",
+        )
+    elif unknown or any(expands for _, expands in repos) or _expands(rest):
+        # A selector the shell expands may be a URL, which gh prefers to -R.
+        yield Finding(
+            "high",
+            f"{command} names its command, repository or selector through an expansion, so"
+            " whether it writes to one of your own cannot be told",
+            "gh-repo-unresolved",
         )
 
 

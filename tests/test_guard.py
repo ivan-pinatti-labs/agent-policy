@@ -425,7 +425,7 @@ class GhOwners(unittest.TestCase):
     def test_owners_from_the_config_file(self):
         folder = self.config / "agent-policy"
         folder.mkdir()
-        (folder / "gh-owners").write_text("# mine\n  # indented\n Own-Org \n\n")
+        (folder / "gh-owners").write_text("# mine\n  # indented\n Own-Org  # main org\n\n")
         self.assertEqual("ask", self.decide(self.UPSTREAM, self.env))
         self.assertEqual("none", self.decide("gh issue create -R own-org/r -t t", self.env))
 

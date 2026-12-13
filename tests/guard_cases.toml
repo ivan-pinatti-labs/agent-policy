@@ -749,7 +749,11 @@ command = "gh pr close 12 -R o/r*"
 expect = "deny"
 [[case]]
 command = "gh pr close -- \"$branch\""
-expect = "none"  # after --, gh reads only pull requests
+expect = "ask"  # after --, gh reads only pull requests, so no -d; a selector the shell expands may be an upstream URL
+[[case]]
+command = "gh pr close -- \"$branch\""
+mode = "supervised"
+expect = "none"
 [[case]]
 command = "gh pr close [1]2"
 expect = "deny"
@@ -871,6 +875,111 @@ expect = "none"  # the gh broker holds the owners there
 command = "gh issue create -R $REPO -t t -b body"
 mode = "unattended"
 expect = "none"
+[[case]]
+command = "gh pr -R upstream/r create --fill"
+mode = "unattended"
+expect = "deny"  # -R between the group and the verb
+[[case]]
+command = "gh release -R upstream/r create v1 --notes n"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh pr review 4 --comment -R upstream/r --body x"
+mode = "unattended"
+expect = "deny"  # pr review's --comment takes no value
+[[case]]
+command = "gh pr review -c https://github.com/upstream/r/pull/4 -b x"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh pr close 4 -R o/r -c https://github.com/upstream/r/pull/1"
+expect = "none"  # pr close's -c is a comment, text
+[[case]]
+command = "gh issue create -t -R upstream/r -b body"
+mode = "unattended"
+expect = "none"  # a text flag never hides an -R; an issue post is allowed there
+[[case]]
+command = "gh pr create -t -R upstream/r -b body"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh pr merge 4 --auto -sR upstream/r"
+mode = "unattended"
+expect = "deny"  # -R inside a short cluster
+[[case]]
+command = "gh pr merge 4 --auto -dRup/r"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh pr merge -m https://github.com/upstream/r/pull/1 --auto"
+mode = "unattended"
+expect = "deny"  # -m is --merge, which takes no value
+[[case]]
+command = "gh repo edit upstream/r --visibility public"
+mode = "unattended"
+expect = "deny"  # gh repo takes the repository as an argument
+[[case]]
+command = "gh repo archive github.com/upstream/r --yes"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh repo edit o/r --description d"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "gh issue transfer 4 upstream/r -R o/r"
+mode = "unattended"
+expect = "deny"  # the destination is the argument
+[[case]]
+command = "gh repo deploy-key list -R upstream/r"
+mode = "unattended"
+expect = "none"  # a nested group's read
+[[case]]
+command = "gh repo deploy-key add key.pub -R upstream/r"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh pr checkout 12 -R upstream/r"
+mode = "unattended"
+expect = "none"  # touches the local checkout only
+[[case]]
+command = "gh ruleset check -R upstream/r"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "gh {pr,create} -R upstream/r --fill"
+mode = "unattended"
+expect = "deny"  # an expanded command with an outside repository
+[[case]]
+command = "gh {pr,create} -R o/r --fill"
+expect = "ask"  # an expanded command cannot be told a read
+[[case]]
+command = "gh $G create -R o/r --fill"
+expect = "ask"
+[[case]]
+command = "gh issue close $URL"
+expect = "ask"  # the selector may be a URL, which gh prefers to -R
+[[case]]
+command = "gh pr merge $URL --auto -R o/r"
+expect = "ask"
+[[case]]
+command = "gh issue close $URL"
+mode = "unattended"
+expect = "none"  # the gh broker holds the owners there
+[[case]]
+command = "gh pr comment https://github.com/upstream/r/pull/2 -R $R -b hi"
+mode = "unattended"
+expect = "deny"  # a literal outside owner wins over an expanding one
+[[case]]
+command = "gh issue create -R o/r -t t -b body -R"
+expect = "none"  # an -R with no value names no one
+[[case]]
+command = "echo upstream >> ~/.config/agent-policy/gh-owners"
+expect = "deny"  # the guard's own settings
+[[case]]
+command = "echo /srv/x >> ~/.config/agent-policy/protected-paths"
+mode = "unattended"
+expect = "deny"
 
 # curl
 [[case]]

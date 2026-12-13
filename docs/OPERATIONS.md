@@ -128,8 +128,11 @@ unattended takes only an issue there
 ([POLICY.md](POLICY.md#upstream-github-writes)). `AGENT_POLICY_GH_OWNERS`
 (comma separated) adds to the file; devcontainer-airlock sets it for its
 sessions. The file is `$XDG_CONFIG_HOME/agent-policy/gh-owners` when the
-agent's environment sets `XDG_CONFIG_HOME`, as for `protected-paths`. With
-no owners the check is off. The file is per machine and never committed.
+agent's environment sets `XDG_CONFIG_HOME`, as for `protected-paths`. A `#`
+starts a comment. With no owners the check is off. The file is per machine
+and never committed, and the guard refuses a command that writes into
+`~/.config/agent-policy/`, so an agent cannot add an owner to it, nor a
+protected path.
 
 ## The ask log
 
