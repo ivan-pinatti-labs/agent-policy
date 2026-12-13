@@ -3518,3 +3518,35 @@ expect = "deny"  # with -t, every operand is a source
 command = "cp -t /tmp ./a ./b"
 mode = "unattended"
 expect = "none"
+[[case]]
+command = "cp --preserve=mode ./a ./b"
+expect = "none"  # a long option with a value that is not the target
+[[case]]
+command = "cp -t /tmp -- ./a"
+expect = "none"
+[[case]]
+command = "cp --target-directory ~/.config/agent-policy ./gh-owners"
+mode = "unattended"
+expect = "deny"  # the folder as the next word
+[[case]]
+command = "cp -St x ./a ./b"
+expect = "none"  # -S takes the rest of the word as its suffix
+[[case]]
+command = "gh pr comment 4 -H -- --repo=upstream/r"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh pr comment 4 -H -- -Ru/r"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "rm -rf ~"
+mode = "unattended"
+expect = "deny"  # said as the home folder, which holds the settings too
+[[case]]
+command = "rm -rf ~/.config"
+mode = "unattended"
+expect = "deny"  # holds the guard's own settings
+[[case]]
+command = "cp --recursive ./a ./b"
+expect = "none"

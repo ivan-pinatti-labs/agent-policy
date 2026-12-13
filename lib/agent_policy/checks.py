@@ -2222,8 +2222,12 @@ def _rm(seg, ctx):
         yield Finding("critical", "rm --no-preserve-root")
         return
     for target in args:
-        if not target.startswith("-") and _settings_target(
-            containers.expand(target, ctx["cwd"], ctx["home"]), ctx
+        path = containers.expand(target, ctx["cwd"], ctx["home"])
+        # The home folder and above are said as such below.
+        if (
+            not target.startswith("-")
+            and not (path == "/" or containers.under(ctx["home"], path))
+            and _settings_target(path, ctx)
         ):
             yield Finding("critical", "rm removes the guard's own settings")
             return
