@@ -438,6 +438,19 @@ class GhOwners(unittest.TestCase):
         self.assertEqual("none", self.decide("gh issue create -R own-org/r -t t", env))
         self.assertEqual("ask", self.decide("gh issue create -R third/r -t t", env))
 
+    def test_a_file_that_is_not_utf8_keeps_the_check_on(self):
+        folder = self.config / "agent-policy"
+        folder.mkdir()
+        (folder / "gh-owners").write_text("own-org\n", encoding="utf-16")
+        self.assertEqual("none", self.decide("git status", self.env))
+        self.assertEqual("ask", self.decide("gh pr create -R own-org/r --fill", self.env))
+
+    def test_the_settings_where_the_environment_moves_them_are_protected(self):
+        owners = self.config / "agent-policy" / "gh-owners"
+        for command in (f"echo upstream >> {owners}", f"rm {owners}", f"mv {owners} /tmp/x"):
+            with self.subTest(command=command):
+                self.assertEqual("deny", self.decide(command, self.env))
+
 
 class HookProtocol(unittest.TestCase):
     """The hook's stdout, as each agent reads it."""

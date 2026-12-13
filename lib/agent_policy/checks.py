@@ -209,6 +209,7 @@ def evaluate(
         "inspect": inspector,
         "protected": containers.protected_paths(env),
         "gh_owners": gh_owners(env),
+        "settings": policy_settings(env),
         "transcript": transcript if isinstance(transcript, str) and transcript else None,
     }
     unparsed = Finding(
@@ -1088,6 +1089,8 @@ def _writer(seg, ctx):
             cred = containers.credential_target(path, ctx["home"])
             if cred:
                 yield Finding("critical", f"mv moves {cred} away, which holds credentials")
+            elif _settings_target(path, ctx):
+                yield Finding("critical", "mv moves the guard's own settings away")
 
 
 # Not sed: its -i takes a backup suffix that can name a path anywhere, and
@@ -1188,6 +1191,10 @@ def _write_finding(path, ctx, note=False, writer=""):
     runs = containers.exec_target(path, ctx["cwd"], ctx["home"])
     if runs:
         return Finding("critical", f"writes {runs}")
+    if _settings_target(path, ctx):
+        return Finding(
+            "critical", "writes the guard's own settings (protected paths, GitHub owners)"
+        )
     for root in ctx["protected"]:
         if containers.under(path, root):
             return Finding("critical", f"writes inside the protected deployment {root}")
@@ -1659,7 +1666,7 @@ def _gh(seg, ctx):
     ):
         yield Finding("critical", "gh auth status --show-token prints the GitHub token")
     if not expanded:
-        yield from _gh_upstream(seg.words[1:], ctx)
+        yield from _gh_upstream(seg, ctx)
 
 
 # The gh command groups that act on one repository, and the verbs among them
@@ -1727,20 +1734,56 @@ def gh_owners(env):
         env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "agent-policy", "gh-owners"
     )
     try:
-        with open(config, encoding="utf-8") as handle:
+        # A file that is not UTF-8 still turns the check on: what it holds
+        # matches no owner, so every write it names asks.
+        with open(config, encoding="utf-8", errors="replace") as handle:
             owners += [line.split("#", 1)[0] for line in handle.read().splitlines()]
     except OSError:
         pass
     return frozenset(o.strip().lower() for o in owners if o.strip())
 
 
-def _gh_repo_flag(word):
+def policy_settings(env):
+    """The folders holding the guard's own settings: ~/.config/agent-policy
+    and, when the environment moves it, $XDG_CONFIG_HOME/agent-policy."""
+    home = env.get("HOME", os.path.expanduser("~"))
+    folders = {os.path.join(home, ".config", "agent-policy")}
+    if env.get("XDG_CONFIG_HOME"):
+        folders.add(os.path.join(env["XDG_CONFIG_HOME"], "agent-policy"))
+    return tuple(sorted(folders))
+
+
+def _settings_target(path, ctx):
+    """Whether `path` is in, or holds, a folder of the guard's own settings,
+    whose files widen what it lets through (an owner) or turn a check off."""
+    return any(
+        containers.under(path, folder) or containers.under(folder, path)
+        for folder in ctx.get("settings", ())
+    )
+
+
+def _gh_cluster_repo(word, text):
+    """For a short cluster (`-sR`, `-dRo/r`, `-bRead`): the -R value it
+    holds, the rest of the word ("" when the value is the next word), or
+    None when it holds no -R, or when a flag taking text comes first and
+    takes the rest of the word as its value (`-bRead` is a body, "Read")."""
+    if not _short_cluster(word) or not word[1:].isascii():
+        return None
+    for index, char in enumerate(word[1:], 1):
+        if char == "R":
+            return word[index + 1 :].lstrip("=")
+        if "-" + char in text:
+            return None
+    return None
+
+
+def _gh_repo_flag(word, text):
     """Whether a word is -R/--repo in any spelling, a short cluster holding
-    R (`-sR`, `-dRo/r`) included."""
+    R before any flag taking text (`-sR`, `-dRo/r`) included."""
     return (
         word in ("-R", "--repo")
         or word.startswith("--repo=")
-        or (_short_cluster(word) and "R" in word[1:] and word[1:].isascii())
+        or _gh_cluster_repo(word, text) is not None
     )
 
 
@@ -1769,18 +1812,23 @@ def _gh_read(words):
         if positional[:1] in (["pr"], ["issue"]) and positional[1:2] in (["close"], ["reopen"]):
             text += GH_COMMENT_FLAGS
         if word == "--":
-            positional += words[i + 1 :]
+            # After it, only selectors, a URL among them.
+            for word in words[i + 1 :]:
+                url = GH_URL.match(word)
+                if url:
+                    repos.append((url.group(1).lower(), _expands([url.group(1)])))
+                positional.append(word)
             break
-        if _gh_repo_flag(word):
+        if _gh_repo_flag(word, text):
             if word.startswith("--repo="):
                 value, i = word.split("=", 1)[1], i + 1
             elif word in ("-R", "--repo"):
                 value, i = nxt, i + 2
             else:
-                rest = word[word.index("R", 1) + 1 :]
-                value, i = (rest.lstrip("="), i + 1) if rest else (nxt, i + 2)
+                rest = _gh_cluster_repo(word, text)
+                value, i = (rest, i + 1) if rest else (nxt, i + 2)
             repos.append(_gh_owner(value))
-        elif word in text and not _gh_repo_flag(nxt):
+        elif word in text and not _gh_repo_flag(nxt, text):
             i += 2
         elif word.startswith("-") and len(word) > 1:
             i += 1
@@ -1793,7 +1841,7 @@ def _gh_read(words):
     return [r for r in repos if r], positional
 
 
-def _gh_upstream(words, ctx):
+def _gh_upstream(seg, ctx):
     """A write to a repository outside the user's own GitHub owners asks,
     for a person to see what goes out under their name: an issue post the
     environment checks is allowed unattended, every other write is not. A
@@ -1802,7 +1850,10 @@ def _gh_upstream(words, ctx):
     owners = ctx.get("gh_owners")
     if not owners:
         return
-    repos, positional = _gh_read(words)
+    repos, positional = _gh_read(seg.words[1:])
+    # GH_REPO points gh at a repository as -R does.
+    env_repo = seg.env.get("GH_REPO", ctx["env"].get("GH_REPO", ""))
+    repos += [r for r in [_gh_owner(env_repo)] if env_repo and r]
     # A group the shell expands may hold the verb too (`gh {pr,create}`).
     if positional[:1] == ["api"] or len(positional) < 2 - _expands(positional[:1]):
         return
@@ -1821,7 +1872,11 @@ def _gh_upstream(words, ctx):
                 repos.append((match.group(1).lower(), _expands([match.group(1)])))
     command = f"gh {group} {verb}"
     outside = sorted({owner for owner, expands in repos if not expands and owner not in owners})
-    if outside and group == "issue" and verb in GH_UPSTREAM_ISSUE:
+    # --delete-last deletes a comment, and --edit-last is a form the broker
+    # does not take: neither is a post.
+    post = group == "issue" and verb in GH_UPSTREAM_ISSUE
+    post = post and not any(w.startswith(("--delete-last", "--edit-last")) for w in seg.words)
+    if outside and post:
         yield Finding(
             "high",
             f"{command} posts publicly to {', '.join(outside)}, outside your own GitHub owners",
@@ -2066,6 +2121,12 @@ def _rm(seg, ctx):
     if "--no-preserve-root" in args:
         yield Finding("critical", "rm --no-preserve-root")
         return
+    for target in args:
+        if not target.startswith("-") and _settings_target(
+            containers.expand(target, ctx["cwd"], ctx["home"]), ctx
+        ):
+            yield Finding("critical", "rm removes the guard's own settings")
+            return
     if not recursive:
         return
     home = ctx["home"]

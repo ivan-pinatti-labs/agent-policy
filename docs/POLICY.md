@@ -192,9 +192,10 @@ A repository, command or selector the shell expands (`-R $REPO`,
 `gh issue close $URL`, `gh {pr,create}`) cannot be checked, since a
 selector may be a URL, which gh prefers to `-R`, so hardened asks.
 Supervised and unattended allow it: there the gh broker holds
-the owner list and refuses what the guard could not read. Without `-R` a
-command goes to the current clone's repository and is not checked, and
-`gh api` keeps its own rules.
+the owner list and refuses what the guard could not read. `GH_REPO` counts as
+`-R` does. Without either a command goes to the current clone's repository
+(or the one `gh repo set-default` chose, itself a write) and is not
+checked, and `gh api` keeps its own rules.
 
 The owners come from `AGENT_POLICY_GH_OWNERS` (comma separated) and from
 `~/.config/agent-policy/gh-owners`

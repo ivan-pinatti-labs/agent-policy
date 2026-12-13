@@ -980,6 +980,41 @@ expect = "deny"  # the guard's own settings
 command = "echo /srv/x >> ~/.config/agent-policy/protected-paths"
 mode = "unattended"
 expect = "deny"
+[[case]]
+command = "rm ~/.config/agent-policy/gh-owners"
+mode = "unattended"
+expect = "deny"  # removing it would turn the check off
+[[case]]
+command = "mv ~/.config/agent-policy/gh-owners /tmp/x"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "rm -f notes.txt"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "gh pr comment -b hi -- https://github.com/upstream/r/pull/4"
+mode = "unattended"
+expect = "deny"  # a URL after --
+[[case]]
+command = "GH_REPO=upstream/r gh pr comment 4 -b hi"
+mode = "unattended"
+expect = "deny"  # GH_REPO points gh at a repository as -R does
+[[case]]
+command = "GH_REPO=upstream/r gh issue create -t t -b body"
+expect = "ask"
+[[case]]
+command = "GH_REPO=o/r gh pr comment 4 -b hi"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "gh issue comment 4 --delete-last --yes -R upstream/r"
+mode = "unattended"
+expect = "deny"  # deleting a comment is no post
+[[case]]
+command = "gh pr comment 4 -bRead -R o/r"
+mode = "unattended"
+expect = "none"  # -bRead is a body of "Read", not an -R
 
 # curl
 [[case]]
