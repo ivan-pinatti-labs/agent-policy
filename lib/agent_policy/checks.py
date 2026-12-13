@@ -19,6 +19,7 @@ see. Claude Code still applies every deny and ask rule over an allow from
 a hook.
 """
 
+import fnmatch
 import os
 import re
 from dataclasses import dataclass
@@ -745,6 +746,8 @@ def _mount(seg, ctx):
             yield Finding("critical", f"{name} mounts over {cred}, which holds credentials")
         elif runs and name != "umount":
             yield Finding("critical", f"{name} mounts over {runs}")
+        elif name != "umount" and _settings_target(path, ctx):
+            yield Finding("critical", f"{name} mounts over the guard's own settings")
         elif any(containers.under(path, root) for root in ctx["protected"]):
             yield Finding("severe", f"{name} acts inside a protected deployment")
 
@@ -1110,9 +1113,19 @@ def _target_dirs(args):
     """The folders cp, mv, install and ln write into through -t DIR,
     -tDIR, a short cluster ending in t, or --target-directory[=DIR], which
     they take abbreviated: the last operand is then a source."""
-    dirs = []
+    dirs, skip = [], False
     for i, arg in enumerate(args):
         nxt = args[i + 1 : i + 2]
+        if skip:
+            skip = False
+            continue
+        # -S and --suffix take the next word as the backup suffix, even `--`,
+        # and install's --strip-program takes it as a program.
+        if (_short_cluster(arg) and arg.endswith("S") and "t" not in arg) or (
+            "=" not in arg and _long_prefix(arg, ("--suffix", "--strip-program"))
+        ):
+            skip = True
+            continue
         if arg == "--":
             break
         if arg.startswith("--") and "=" in arg:
@@ -1796,8 +1809,12 @@ def gh_owners(env):
         # matches no owner, so every write it names asks.
         with open(config, encoding="utf-8", errors="replace") as handle:
             owners += [line.split("#", 1)[0] for line in handle.read().splitlines()]
-    except OSError:
+    except FileNotFoundError:
         pass
+    except OSError:
+        # There but unreadable (`chmod 000`, a folder): the check stays on
+        # with an owner no repository has, so every write it names asks.
+        owners.append("\0unreadable")
     return frozenset(o.strip().lower() for o in owners if o.strip())
 
 
@@ -1817,13 +1834,42 @@ def policy_settings(env):
     return tuple(sorted(folders | {os.path.realpath(p) for p in folders | files}))
 
 
+# Glob and brace characters: a path holding one is a pattern the shell
+# expands before the command runs.
+GLOB_CHARS = "*?[{}"
+
+
+def _glob_match(name, pattern):
+    """Whether the shell could expand one path component `pattern` to
+    `name`. A brace may span several components, so any component holding
+    one is taken to match."""
+    return "{" in pattern or "}" in pattern or fnmatch.fnmatchcase(name, pattern)
+
+
+def _glob_reaches(pattern, folder):
+    """Whether the absolute path `pattern` could name `folder`, a folder
+    above it or something in it. `**` (globstar) can span any number of
+    components, so it is taken to reach anything."""
+    parts, target = pattern.split(os.sep), folder.split(os.sep)
+    if "**" in parts:
+        return True
+    # A shorter pattern names a folder above, a longer one a path inside.
+    return all(_glob_match(t, p) for t, p in zip(target, parts, strict=False))
+
+
 def _settings_target(path, ctx):
     """Whether `path` is in, or holds, a folder of the guard's own settings,
     whose files widen what it lets through (an owner) or turn a check off."""
     # After a cd, a relative name is read against the wrong folder; the
     # settings' own names then count wherever they are.
-    if ctx.get("home_unknown") and os.path.basename(path.rstrip(os.sep)) in POLICY_SETTING_NAMES:
+    base = os.path.basename(path.rstrip(os.sep))
+    if ctx.get("home_unknown") and any(_glob_match(n, base) for n in POLICY_SETTING_NAMES):
         return True
+    if any(c in path for c in GLOB_CHARS):
+        # The shell expands a glob or a brace before the command runs, so
+        # the pattern counts if it can name a settings folder, a folder
+        # above one, or a file in one.
+        return any(_glob_reaches(path, folder) for folder in ctx.get("settings", ()))
     return any(
         containers.under(path, folder) or containers.under(folder, path)
         for folder in ctx.get("settings", ())

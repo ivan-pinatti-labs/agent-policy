@@ -467,9 +467,22 @@ class GhOwners(unittest.TestCase):
 
     def test_the_settings_where_the_environment_moves_them_are_protected(self):
         owners = self.config / "agent-policy" / "gh-owners"
-        for command in (f"echo upstream >> {owners}", f"rm {owners}", f"mv {owners} /tmp/x"):
+        for command in (
+            f"echo upstream >> {owners}",
+            f"rm {owners}",
+            f"mv {owners} /tmp/x",
+            f"mount --bind /tmp/x {owners.parent}",
+        ):
             with self.subTest(command=command):
                 self.assertEqual("deny", self.decide(command, self.env))
+
+    def test_an_owners_file_that_cannot_be_read_keeps_the_check_on(self):
+        # A folder in its place stands for any read error (`chmod 000` too,
+        # which a test running as root would read through).
+        (self.config / "agent-policy" / "gh-owners").mkdir(parents=True)
+        self.assertEqual("none", self.decide("git status", self.env))
+        self.assertEqual("ask", self.decide(self.UPSTREAM, self.env))
+        self.assertEqual("ask", self.decide("gh pr create -R own-org/r --fill", self.env))
 
 
 class HookProtocol(unittest.TestCase):
