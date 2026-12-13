@@ -1697,7 +1697,6 @@ GH_READ_VERBS = frozenset(
         "diff",
         "download",
         "watch",
-        "clone",
         "verify",
         "verify-asset",
         "get",
@@ -1743,6 +1742,9 @@ def gh_owners(env):
     return frozenset(o.strip().lower() for o in owners if o.strip())
 
 
+POLICY_SETTING_NAMES = frozenset({"agent-policy", "gh-owners", "protected-paths"})
+
+
 def policy_settings(env):
     """The folders holding the guard's own settings: ~/.config/agent-policy
     and, when the environment moves it, $XDG_CONFIG_HOME/agent-policy."""
@@ -1750,12 +1752,18 @@ def policy_settings(env):
     folders = {os.path.join(home, ".config", "agent-policy")}
     if env.get("XDG_CONFIG_HOME"):
         folders.add(os.path.join(env["XDG_CONFIG_HOME"], "agent-policy"))
-    return tuple(sorted(folders))
+    # A folder linked elsewhere (a dotfiles checkout) is written where the
+    # link leads.
+    return tuple(sorted(folders | {os.path.realpath(f) for f in folders}))
 
 
 def _settings_target(path, ctx):
     """Whether `path` is in, or holds, a folder of the guard's own settings,
     whose files widen what it lets through (an owner) or turn a check off."""
+    # After a cd, a relative name is read against the wrong folder; the
+    # settings' own names then count wherever they are.
+    if ctx.get("home_unknown") and os.path.basename(path.rstrip(os.sep)) in POLICY_SETTING_NAMES:
+        return True
     return any(
         containers.under(path, folder) or containers.under(folder, path)
         for folder in ctx.get("settings", ())
@@ -1802,9 +1810,9 @@ def _gh_read(words):
     the command or after it, and the GitHub URLs given as arguments, as
     (owner, expands). positional are the words that are neither an option
     nor the value of a free text option, the command's own words first. A
-    word that is an -R in any spelling is never taken for a text value, so
-    a flag the guard thinks takes one cannot hide it."""
-    repos, positional, i = [], [], 0
+    text option takes the next word whatever it looks like, as gh's flag
+    parser does (`-b --repo=x` is a body)."""
+    repos, positional, i, flagged = [], [], 0, False
     while i < len(words):
         word = words[i]
         nxt = words[i + 1] if i + 1 < len(words) else ""
@@ -1828,7 +1836,8 @@ def _gh_read(words):
                 rest = _gh_cluster_repo(word, text)
                 value, i = (rest, i + 1) if rest else (nxt, i + 2)
             repos.append(_gh_owner(value))
-        elif word in text and not _gh_repo_flag(nxt, text):
+            flagged = True
+        elif word in text:
             i += 2
         elif word.startswith("-") and len(word) > 1:
             i += 1
@@ -1838,7 +1847,7 @@ def _gh_read(words):
                 repos.append((url.group(1).lower(), _expands([url.group(1)])))
             positional.append(word)
             i += 1
-    return [r for r in repos if r], positional
+    return [r for r in repos if r], positional, flagged
 
 
 def _gh_upstream(seg, ctx):
@@ -1850,10 +1859,16 @@ def _gh_upstream(seg, ctx):
     owners = ctx.get("gh_owners")
     if not owners:
         return
-    repos, positional = _gh_read(seg.words[1:])
-    # GH_REPO points gh at a repository as -R does.
+    repos, positional, flagged = _gh_read(seg.words[1:])
+    # GH_REPO points gh at a repository as -R does, unless an -R overrides
+    # it. Set by another command on the line (`export GH_REPO=...;`), or by
+    # a setter the guard does not follow, its value is not known here.
     env_repo = seg.env.get("GH_REPO", ctx["env"].get("GH_REPO", ""))
-    repos += [r for r in [_gh_owner(env_repo)] if env_repo and r]
+    repos += [r for r in [_gh_owner(env_repo)] if env_repo and r and not flagged]
+    env_unknown = not flagged and (
+        ("GH_REPO" in ctx.get("line_env", ()) and "GH_REPO" not in seg.env)
+        or ctx.get("sets_variables", False)
+    )
     # A group the shell expands may hold the verb too (`gh {pr,create}`).
     if positional[:1] == ["api"] or len(positional) < 2 - _expands(positional[:1]):
         return
@@ -1862,7 +1877,8 @@ def _gh_upstream(seg, ctx):
     if nested:
         verb, rest = rest[0], rest[1:]
     unknown = _expands([group]) or _expands([verb])
-    if not unknown and (group not in GH_REPO_GROUPS or verb in GH_READ_VERBS):
+    reads = GH_READ_VERBS | ({"clone"} if group == "repo" else set())
+    if not unknown and (group not in GH_REPO_GROUPS or verb in reads):
         return
     # `gh repo edit OWNER/REPO`, `gh issue transfer 4 OWNER/REPO`.
     if (group == "repo" and not nested) or (group, verb) == ("issue", "transfer"):
@@ -1888,7 +1904,15 @@ def _gh_upstream(seg, ctx):
             f"{command} writes to {', '.join(outside)}, outside your own GitHub owners",
             "gh-upstream-write",
         )
-    elif unknown or any(expands for _, expands in repos) or _expands(rest):
+    elif (
+        unknown
+        or env_unknown
+        or any(expands for _, expands in repos)
+        or _expands(rest)
+        # Any word the shell splits may become another -R (`-R o/$NAME`,
+        # `-b $BODY`), and gh takes the last.
+        or any(c in word for word in seg.words[1:] for c in SHELL_SPLITS)
+    ):
         # A selector the shell expands may be a URL, which gh prefers to -R.
         yield Finding(
             "high",

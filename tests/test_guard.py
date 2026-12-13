@@ -445,6 +445,14 @@ class GhOwners(unittest.TestCase):
         self.assertEqual("none", self.decide("git status", self.env))
         self.assertEqual("ask", self.decide("gh pr create -R own-org/r --fill", self.env))
 
+    def test_settings_linked_elsewhere_are_protected_where_the_link_leads(self):
+        dots = self.config / "dots"
+        dots.mkdir()
+        (self.config / "agent-policy").symlink_to(dots)
+        for owners in (self.config / "agent-policy" / "gh-owners", dots / "gh-owners"):
+            with self.subTest(owners=owners):
+                self.assertEqual("deny", self.decide(f"echo upstream >> {owners}", self.env))
+
     def test_the_settings_where_the_environment_moves_them_are_protected(self):
         owners = self.config / "agent-policy" / "gh-owners"
         for command in (f"echo upstream >> {owners}", f"rm {owners}", f"mv {owners} /tmp/x"):

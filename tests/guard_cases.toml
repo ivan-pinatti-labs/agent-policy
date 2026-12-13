@@ -857,7 +857,11 @@ mode = "unattended"
 expect = "deny"
 [[case]]
 command = "gh issue create -R o/$NAME -t t -b body"
-expect = "none"  # the owner is known; only the name expands
+expect = "ask"  # unquoted, the name could split into another -R, and gh takes the last
+[[case]]
+command = "gh issue create -R o/$NAME -t t -b body"
+mode = "supervised"
+expect = "none"  # the gh broker holds the owners there
 [[case]]
 command = "gh issue create -R {upstream,o}/r -t t -b body"
 expect = "ask"
@@ -897,11 +901,11 @@ expect = "none"  # pr close's -c is a comment, text
 [[case]]
 command = "gh issue create -t -R upstream/r -b body"
 mode = "unattended"
-expect = "none"  # a text flag never hides an -R; an issue post is allowed there
+expect = "none"  # -t takes "-R" as its title, as gh does
 [[case]]
 command = "gh pr create -t -R upstream/r -b body"
 mode = "unattended"
-expect = "deny"
+expect = "none"  # the title is "-R"; upstream/r is an argument gh refuses
 [[case]]
 command = "gh pr merge 4 --auto -sR upstream/r"
 mode = "unattended"
@@ -3428,3 +3432,33 @@ expect = "deny"
 [[case]]
 command = "echo 'open\\\nrest' <<EOF\nbody\nEOF"
 expect = "none"
+[[case]]
+command = "gh pr comment 4 -R o/r -b --repo=upstream/r"
+mode = "unattended"
+expect = "none"  # -b takes the next word as its body, as gh does
+[[case]]
+command = "gh pr comment 4 -R o/r -b $BODY"
+expect = "ask"  # unquoted, the body could split into another -R
+[[case]]
+command = "gh pr comment 4 -R o/r -b $BODY"
+mode = "supervised"
+expect = "none"
+[[case]]
+command = "export GH_REPO=upstream/r; gh pr comment 4 -b hi"
+expect = "ask"  # set by another command on the line
+[[case]]
+command = "GH_REPO=upstream/r gh pr comment 4 -R o/r -b hi"
+mode = "unattended"
+expect = "none"  # -R overrides GH_REPO
+[[case]]
+command = "gh -R upstream/r label clone o/source --force"
+mode = "unattended"
+expect = "deny"  # label clone writes the -R repository
+[[case]]
+command = "gh repo clone upstream/r"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "cd ~/.config/agent-policy && rm gh-owners"
+mode = "unattended"
+expect = "deny"  # a settings file by its name, after a cd

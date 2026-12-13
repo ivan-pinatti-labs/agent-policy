@@ -188,9 +188,10 @@ unattended allows `gh issue create`, `comment` and `edit` and denies the
 rest. Posting an issue upstream is how unattended work reports a bug it
 found; a pull request, a release or a label there is not part of that.
 
-A repository, command or selector the shell expands (`-R $REPO`,
-`gh issue close $URL`, `gh {pr,create}`) cannot be checked, since a
-selector may be a URL, which gh prefers to `-R`, so hardened asks.
+A repository, command or selector the shell expands, or any word it may
+split into another `-R` (`-R $REPO`, `-b $BODY`, `gh issue close $URL`,
+`gh {pr,create}`), cannot be checked, since a selector may be a URL, which
+gh prefers to `-R`, so hardened asks.
 Supervised and unattended allow it: there the gh broker holds
 the owner list and refuses what the guard could not read. `GH_REPO` counts as
 `-R` does. Without either a command goes to the current clone's repository
