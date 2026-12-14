@@ -112,6 +112,31 @@ The guard then refuses, as a hand-off:
 `AGENT_POLICY_PROTECTED` (colon separated) works too. The file is per
 machine and never committed.
 
+## Your GitHub owners
+
+List the GitHub organizations and users whose repositories are your own, one
+per line:
+
+```text
+# ~/.config/agent-policy/gh-owners
+your-org
+your-user
+```
+
+A `gh` write that names a repository under any other owner then asks, and
+unattended takes only an issue there
+([POLICY.md](POLICY.md#upstream-github-writes)). `AGENT_POLICY_GH_OWNERS`
+(comma separated) adds to the file; devcontainer-airlock sets it for its
+sessions. The file is `$XDG_CONFIG_HOME/agent-policy/gh-owners` when the
+agent's environment sets `XDG_CONFIG_HOME`, as for `protected-paths`. A `#`
+starts a comment. With no owners the check is off. A file that is there
+but cannot be read keeps it on: it adds no owner, so a `gh` write that
+names a repository asks unless `AGENT_POLICY_GH_OWNERS` lists its owner,
+and unattended still takes an issue there. The file is per machine and never committed, and the
+guard refuses a command that writes into, removes or mounts over
+`~/.config/agent-policy/`, by any spelling including a glob, so an agent
+cannot add an owner to it, nor a protected path.
+
 ## The ask log
 
 To see how often the policy stops an agent, and on what, turn on the ask

@@ -19,6 +19,8 @@ see. Claude Code still applies every deny and ask rule over an allow from
 a hook.
 """
 
+import fnmatch
+import glob
 import os
 import re
 from dataclasses import dataclass
@@ -78,6 +80,11 @@ MODE_SEVERITY = {
         # and resolved threads, the only ones the gh broker passes.
         "graphql-mutation": "low",
         "gh-api-write": "low",
+        # A repository named through an expansion: the gh broker holds writes
+        # to the owners, and checks an upstream issue post itself. An upstream
+        # write the guard can read still asks: what goes out under the user's
+        # name is a judgment.
+        "gh-repo-unresolved": "low",
     },
     "unattended": {
         "unresolved-read": "low",
@@ -89,6 +96,11 @@ MODE_SEVERITY = {
         "branch-delete": "low",
         "graphql-mutation": "low",
         "gh-api-write": "low",
+        # Opening, commenting on or editing an issue in a public repository
+        # outside the user's owners, which the gh broker checks for anything
+        # private and caps per day; any other upstream write stays denied.
+        "gh-upstream-issue": "low",
+        "gh-repo-unresolved": "low",
     },
 }
 
@@ -198,6 +210,8 @@ def evaluate(
         "env": env,
         "inspect": inspector,
         "protected": containers.protected_paths(env),
+        "gh_owners": gh_owners(env),
+        "settings": policy_settings(env),
         "transcript": transcript if isinstance(transcript, str) and transcript else None,
     }
     unparsed = Finding(
@@ -236,6 +250,16 @@ def evaluate(
         for seg in segs
         for word in (list(seg.env) + (seg.words[1:] if seg.name in LINE_EXPORTERS else []))
     }
+    # Every value the line assigns to each name, in any of those forms.
+    ctx["line_values"] = {}
+    for seg in segs:
+        assigned = list(seg.env.items()) + [
+            tuple(word.split("=", 1))
+            for word in (seg.words[1:] if seg.name in LINE_EXPORTERS else [])
+            if "=" in word
+        ]
+        for name, value in assigned:
+            ctx["line_values"].setdefault(name.rstrip("+"), []).append(value)
     # A line that sets HOME moves `~` for the shell but not for this guard,
     # which reads it with the hook's HOME, so it is no better than a cd.
     ctx["moved"] = ctx["moved"] or "HOME" in ctx["line_env"]
@@ -723,6 +747,8 @@ def _mount(seg, ctx):
             yield Finding("critical", f"{name} mounts over {cred}, which holds credentials")
         elif runs and name != "umount":
             yield Finding("critical", f"{name} mounts over {runs}")
+        elif name != "umount" and _settings_target(path, ctx):
+            yield Finding("critical", f"{name} mounts over the guard's own settings")
         elif any(containers.under(path, root) for root in ctx["protected"]):
             yield Finding("severe", f"{name} acts inside a protected deployment")
 
@@ -1020,6 +1046,8 @@ def _writer(seg, ctx):
     name = seg.name
     if name in ("cp", "mv", "install", "rsync", "ln"):
         dests = list(_paths(args))[-1:]
+        if name != "rsync":  # rsync's -t keeps times
+            dests += _target_dirs(args)
     elif name in ("tee", "truncate"):
         dests = list(_paths(args))
     elif name == "dd":
@@ -1070,13 +1098,63 @@ def _writer(seg, ctx):
     if name == "mv":
         # mv removes what it moves, so a source the reader exempts (a tool
         # output, a memory note, the session's transcript) is still a write.
-        for token in list(_paths(args))[:-1]:
+        # With -t, the last operand is a source too.
+        for token in list(_paths(args))[: None if _target_dirs(args) else -1]:
             if _unresolved(token):
                 continue
             path = containers.expand(token, ctx["cwd"], ctx["home"])
             cred = containers.credential_target(path, ctx["home"])
             if cred:
                 yield Finding("critical", f"mv moves {cred} away, which holds credentials")
+            elif _settings_target(path, ctx):
+                yield Finding("critical", "mv moves the guard's own settings away")
+
+
+# The options of cp, mv, install and ln that take a value: -S and --suffix a
+# backup suffix, -t a folder, and install's -g, -m, -o and --strip-program
+# (none of those letters is an option of the other three).
+TARGET_DIR_SHORT_VALUES = ("S", "t", "g", "m", "o")
+TARGET_DIR_LONG_VALUES = (
+    "--suffix",
+    "--target-directory",
+    "--strip-program",
+    "--group",
+    "--mode",
+    "--owner",
+)
+
+
+def _target_dirs(args):
+    """The folders cp, mv, install and ln write into through -t DIR,
+    -tDIR, a short cluster ending in t, or --target-directory[=DIR], which
+    they take abbreviated: the last operand is then a source."""
+    dirs, skip = [], False
+    for i, arg in enumerate(args):
+        nxt = args[i + 1 : i + 2]
+        if skip:
+            # The value of the option before, even `--` or `-t`.
+            skip = False
+            continue
+        if arg == "--":
+            break
+        if arg.startswith("--") and "=" in arg:
+            if _long_prefix(arg.split("=", 1)[0], ("--target-directory",)):
+                dirs.append(arg.split("=", 1)[1])
+        elif arg.startswith("--"):
+            if _long_prefix(arg, ("--target-directory",)):
+                dirs += nxt
+            skip = _long_prefix(arg, TARGET_DIR_LONG_VALUES)
+        elif _short_cluster(arg):
+            # Letters are switches up to the first that takes a value, which
+            # takes the rest of the word, or the next word when none is left.
+            for j, letter in enumerate(arg[1:], 2):
+                if letter in TARGET_DIR_SHORT_VALUES:
+                    rest = arg[j:]
+                    if letter == "t":
+                        dirs += [rest] if rest else nxt
+                    skip = not rest
+                    break
+    return dirs
 
 
 # Not sed: its -i takes a backup suffix that can name a path anywhere, and
@@ -1177,6 +1255,10 @@ def _write_finding(path, ctx, note=False, writer=""):
     runs = containers.exec_target(path, ctx["cwd"], ctx["home"])
     if runs:
         return Finding("critical", f"writes {runs}")
+    if _settings_target(path, ctx):
+        return Finding(
+            "critical", "writes the guard's own settings (protected paths, GitHub owners)"
+        )
     for root in ctx["protected"]:
         if containers.under(path, root):
             return Finding("critical", f"writes inside the protected deployment {root}")
@@ -1647,6 +1729,396 @@ def _gh(seg, ctx):
         a in ("-t", "--show-token") or (_short_cluster(a) and "t" in a) for a in args[2:]
     ):
         yield Finding("critical", "gh auth status --show-token prints the GitHub token")
+    if not expanded:
+        yield from _gh_upstream(seg, ctx)
+
+
+# The gh command groups that act on one repository, and the verbs among them
+# that only read it, or touch only the local checkout. Every other verb of
+# these groups may write to it.
+GH_REPO_GROUPS = frozenset(
+    {
+        "issue",
+        "pr",
+        "release",
+        "label",
+        "workflow",
+        "run",
+        "repo",
+        "cache",
+        "variable",
+        "secret",
+        "ruleset",
+        "attestation",
+    }
+)
+GH_READ_VERBS = frozenset(
+    {
+        "view",
+        "list",
+        "status",
+        "checks",
+        "diff",
+        "download",
+        "watch",
+        "verify",
+        "verify-asset",
+        "get",
+        "check",
+        "checkout",
+    }
+)
+# Groups nested one level down (`gh repo deploy-key list`): their verb is
+# the word after them.
+GH_NESTED = frozenset({"deploy-key", "autolink", "gitignore", "license"})
+# An issue post outside the owners: the one upstream write unattended allows,
+# since the environment it runs in checks what the post says.
+GH_UPSTREAM_ISSUE = frozenset({"create", "comment", "edit"})
+# Flags whose value is free text (a body, a title, a search), where a URL is
+# a mention rather than the repository the command acts on. -c and
+# --comment are text only where they are a comment: `gh pr review -c` is
+# --comment, which takes no value. -m (`gh pr merge --merge`) takes none.
+GH_TEXT_FLAGS = (
+    "--body",
+    "-b",
+    "--title",
+    "-t",
+    "--notes",
+    "-n",
+    "--search",
+    "-S",
+    "--subject",
+    # File names and labels: values too, a label may look like a URL, and
+    # a file may be named `--`.
+    "--body-file",
+    "-F",
+    "--notes-file",
+    "--label",
+    "--add-label",
+    "--remove-label",
+)
+GH_COMMENT_FLAGS = ("--comment", "-c")
+# A repository URL: github.com, with or without its scheme, or any host with
+# one (GitHub Enterprise).
+GH_URL = re.compile(
+    r"^(?:https?://[^/\s]+|(?:www\.)?github\.com)/([^/\s]+)/[^/\s]+(?:/\S*)?$", re.I
+)
+# A repository given as an argument ([HOST/]OWNER/REPO), as `gh repo` takes it.
+GH_REPO_ARG = re.compile(r"^(?:[^/\s]+/)?([^/\s]+)/[^/\s]+$")
+
+
+def gh_owners(env):
+    """The GitHub users and organizations whose repositories are the user's
+    own, lower cased: AGENT_POLICY_GH_OWNERS (comma separated) plus one per
+    line in $XDG_CONFIG_HOME/agent-policy/gh-owners, where `#` starts a
+    comment. Machine specific, so never committed. Empty when neither names
+    one, and the upstream check is then off."""
+    home = env.get("HOME", os.path.expanduser("~"))
+    owners = env.get("AGENT_POLICY_GH_OWNERS", "").split(",")
+    config = os.path.join(
+        env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "agent-policy", "gh-owners"
+    )
+    try:
+        # A file that is not UTF-8 still turns the check on: what it holds
+        # matches no owner, so every write it names asks.
+        with open(config, encoding="utf-8", errors="replace") as handle:
+            owners += [line.split("#", 1)[0] for line in handle.read().splitlines()]
+    except FileNotFoundError:
+        pass
+    except OSError:
+        # There but unreadable (`chmod 000`, a folder): the check stays on
+        # with an owner no repository has, so every write it names asks.
+        owners.append("\0unreadable")
+    return frozenset(o.strip().lower() for o in owners if o.strip())
+
+
+POLICY_SETTING_NAMES = frozenset({"agent-policy", "gh-owners", "protected-paths"})
+
+
+def policy_settings(env):
+    """The folders holding the guard's own settings: ~/.config/agent-policy
+    and, when the environment moves it, $XDG_CONFIG_HOME/agent-policy."""
+    home = env.get("HOME", os.path.expanduser("~"))
+    folders = {os.path.join(home, ".config", "agent-policy")}
+    if env.get("XDG_CONFIG_HOME"):
+        folders.add(os.path.join(env["XDG_CONFIG_HOME"], "agent-policy"))
+    # A folder or a file in it linked elsewhere (a dotfiles checkout) is
+    # written where the link leads.
+    files = {os.path.join(f, n) for f in folders for n in POLICY_SETTING_NAMES - {"agent-policy"}}
+    return tuple(sorted(folders | {os.path.realpath(p) for p in folders | files}))
+
+
+# Glob and brace characters: a path holding one is a pattern the shell
+# expands before the command runs.
+GLOB_CHARS = "*?[{}"
+
+
+def _glob_match(name, pattern):
+    """Whether the shell could expand one path component `pattern` to
+    `name`. A brace may span several components, so any component holding
+    one is taken to match."""
+    return "{" in pattern or "}" in pattern or fnmatch.fnmatchcase(name, pattern)
+
+
+def _glob_reaches(pattern, folder):
+    """Whether the absolute path `pattern` could name `folder`, a folder
+    above it or something in it. `**` (globstar) can span any number of
+    components, so it is taken to reach anything."""
+    parts, target = pattern.split(os.sep), folder.split(os.sep)
+    if "**" in parts:
+        return True
+    # A shorter pattern names a folder above, a longer one a path inside.
+    return all(_glob_match(t, p) for t, p in zip(target, parts, strict=False))
+
+
+BRACE = re.compile(r"\{([^{}]*)\}")
+BRACE_SEQUENCE = re.compile(r"(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.-?\d+)?")
+# Past this many words a brace is taken to reach the settings.
+BRACE_LIMIT = 1024
+
+
+def _brace_words(pattern):
+    """The words the shell expands the braces in `pattern` to, innermost
+    first: `{a,b}` lists, and `{1..3}` or `{a..c}` sequences (a step is
+    ignored, so a stepped one yields more words, never fewer)."""
+    words, done = [pattern], []
+    while words:
+        word = words.pop()
+        match = next(
+            (m for m in BRACE.finditer(word) if "," in m[1] or BRACE_SEQUENCE.fullmatch(m[1])),
+            None,
+        )
+        if not match:
+            done.append(word)
+            continue
+        seq = BRACE_SEQUENCE.fullmatch(match[1])
+        if not seq:
+            items = match[1].split(",")
+        elif seq[1].lstrip("-").isdigit() and seq[2].lstrip("-").isdigit():
+            low, high = sorted((int(seq[1]), int(seq[2])))
+            # An end with a leading zero (`01`, `-01`) pads every word to the
+            # wider end, as Bash does: `{01..10}` is 01 to 10.
+            padded = any(
+                e.lstrip("-").startswith("0") and len(e.lstrip("-")) > 1 for e in seq.groups()[:2]
+            )
+            width = max(len(seq[1]), len(seq[2])) if padded else 0
+            items = [str(n).zfill(width) for n in range(low, min(high, low + BRACE_LIMIT) + 1)]
+        else:
+            low, high = sorted((ord(seq[1][0]), ord(seq[2][0])))
+            items = [chr(n) for n in range(low, high + 1)]
+        words += [word[: match.start()] + item + word[match.end() :] for item in items]
+        if len(words) + len(done) > BRACE_LIMIT:
+            return None
+    return done
+
+
+def _glob_matches(words):
+    """The paths the shell could expand brace `words` to: each word without
+    a glob as it is, and each match of one that exists, hidden ones included
+    (the shell may be set to match them). A glob that matches nothing stays
+    literal, and the command then fails to find the folder it names."""
+    for word in words:
+        if any(c in word for c in "*?["):
+            yield from glob.iglob(word, include_hidden=True)
+        else:
+            yield word
+
+
+def _settings_under(path, ctx):
+    return any(
+        containers.under(path, folder) or containers.under(folder, path)
+        for folder in ctx.get("settings", ())
+    )
+
+
+def _settings_target(path, ctx):
+    """Whether `path` is in, or holds, a folder of the guard's own settings,
+    whose files widen what it lets through (an owner) or turn a check off."""
+    # After a cd, a relative name is read against the wrong folder; the
+    # settings' own names then count wherever they are.
+    base = os.path.basename(path.rstrip(os.sep))
+    if ctx.get("home_unknown") and any(_glob_match(n, base) for n in POLICY_SETTING_NAMES):
+        return True
+    if any(c in path for c in GLOB_CHARS):
+        # The shell expands a glob or a brace before the command runs, so
+        # the pattern counts if it can name a settings folder, a folder
+        # above one, or a file in one, as spelled or through a link it
+        # matches. Past BRACE_LIMIT words it is taken to.
+        if any(_glob_reaches(path, folder) for folder in ctx.get("settings", ())):
+            return True
+        words = _brace_words(path)
+        return words is None or any(
+            _settings_under(os.path.realpath(match), ctx) for match in _glob_matches(words)
+        )
+    return _settings_under(path, ctx)
+
+
+def _gh_cluster_repo(word, text):
+    """For a short cluster (`-sR`, `-dRo/r`, `-bRead`): the -R value it
+    holds, the rest of the word ("" when the value is the next word), or
+    None when it holds no -R, or when a flag taking text comes first and
+    takes the rest of the word as its value (`-bRead` is a body, "Read")."""
+    if not _short_cluster(word) or not word[1:].isascii():
+        return None
+    for index, char in enumerate(word[1:], 1):
+        if char == "R":
+            return word[index + 1 :].lstrip("=")
+        if "-" + char in text:
+            return None
+    return None
+
+
+def _gh_repo_flag(word, text):
+    """Whether a word is -R/--repo in any spelling, a short cluster holding
+    R before any flag taking text (`-sR`, `-dRo/r`) included."""
+    return (
+        word in ("-R", "--repo")
+        or word.startswith("--repo=")
+        or _gh_cluster_repo(word, text) is not None
+    )
+
+
+def _gh_owner(value):
+    """(owner, expands) of a -R value ([HOST/]OWNER/REPO or a URL), or None
+    for an empty one."""
+    url = GH_URL.match(value)
+    parts = value.split("/")
+    owner = url.group(1) if url else (parts[-2] if len(parts) > 1 else value)
+    return (owner.lower(), _expands([owner])) if owner else None
+
+
+def _gh_read(words):
+    """The words of a gh command read for the upstream check: (repos,
+    positional). repos are the -R/--repo values, in any spelling and before
+    the command or after it, and the GitHub URLs given as arguments, as
+    (owner, expands). positional are the words that are neither an option
+    nor the value of a free text option, the command's own words first. A
+    text option takes the next word whatever it looks like, as gh's flag
+    parser does (`-b --repo=x` is a body)."""
+    repos, positional, i, flagged = [], [], 0, False
+    while i < len(words):
+        word = words[i]
+        nxt = words[i + 1] if i + 1 < len(words) else ""
+        text = GH_TEXT_FLAGS
+        if positional[:1] in (["pr"], ["issue"]) and positional[1:2] in (["close"], ["reopen"]):
+            text += GH_COMMENT_FLAGS
+        if word == "--":
+            # After it, only selectors, a URL among them. It may also be the
+            # value of an option the guard takes for a switch (`-H -- -R
+            # up/r`), so an -R after it still counts.
+            after = words[i + 1 :]
+            for j, word in enumerate(after):
+                url = GH_URL.match(word)
+                if url:
+                    repos.append((url.group(1).lower(), _expands([url.group(1)])))
+                elif word in ("-R", "--repo") and j + 1 < len(after):
+                    repos.append(_gh_owner(after[j + 1]))
+                elif word.startswith("--repo="):
+                    repos.append(_gh_owner(word.split("=", 1)[1]))
+                elif _gh_cluster_repo(word, ()):
+                    repos.append(_gh_owner(_gh_cluster_repo(word, ())))
+                positional.append(word)
+            break
+        if _gh_repo_flag(word, text):
+            if word.startswith("--repo="):
+                value, i = word.split("=", 1)[1], i + 1
+            elif word in ("-R", "--repo"):
+                value, i = nxt, i + 2
+            else:
+                rest = _gh_cluster_repo(word, text)
+                value, i = (rest, i + 1) if rest else (nxt, i + 2)
+            repos.append(_gh_owner(value))
+            flagged = True
+        elif word in text:
+            i += 2
+        elif word.startswith("-") and len(word) > 1:
+            i += 1
+        else:
+            url = GH_URL.match(word)
+            if url:
+                repos.append((url.group(1).lower(), _expands([url.group(1)])))
+            positional.append(word)
+            i += 1
+    return [r for r in repos if r], positional, flagged
+
+
+def _gh_upstream(seg, ctx):
+    """A write to a repository outside the user's own GitHub owners asks,
+    for a person to see what goes out under their name: an issue post the
+    environment checks is allowed unattended, every other write is not. A
+    write whose repository, command or selector the shell expands cannot be
+    told, and says so. Off when no owners are configured (gh_owners)."""
+    owners = ctx.get("gh_owners")
+    if not owners:
+        return
+    repos, positional, flagged = _gh_read(seg.words[1:])
+    # GH_REPO points gh at a repository as -R does, unless an -R overrides
+    # it. Every value the line assigns it counts, wherever on the line (a
+    # statement of its own, `GH_REPO=x;`, keeps it exported). Set by a
+    # setter the guard does not follow, its value is not known here.
+    env_repo = seg.env.get("GH_REPO", ctx["env"].get("GH_REPO", ""))
+    env_repos = [env_repo, *ctx.get("line_values", {}).get("GH_REPO", [])]
+    if not flagged:
+        repos += [r for r in map(_gh_owner, filter(None, env_repos)) if r]
+    env_unknown = not flagged and (
+        (
+            "GH_REPO" in ctx.get("line_env", ())
+            and "GH_REPO" not in seg.env
+            and "GH_REPO" not in ctx.get("line_values", {})
+        )
+        or ctx.get("sets_variables", False)
+    )
+    # A group the shell expands may hold the verb too (`gh {pr,create}`).
+    if positional[:1] == ["api"] or len(positional) < 2 - _expands(positional[:1]):
+        return
+    group, verb, rest = positional[0], (positional[1:2] or [""])[0], positional[2:]
+    nested = verb in GH_NESTED and bool(rest)
+    if nested:
+        verb, rest = rest[0], rest[1:]
+    unknown = _expands([group]) or _expands([verb])
+    reads = GH_READ_VERBS | ({"clone"} if group == "repo" else set())
+    if not unknown and (group not in GH_REPO_GROUPS or verb in reads):
+        return
+    # `gh repo edit OWNER/REPO`, `gh issue transfer 4 OWNER/REPO`.
+    if (group == "repo" and not nested) or (group, verb) == ("issue", "transfer"):
+        for word in rest:
+            match = GH_REPO_ARG.match(word)
+            if match and not GH_URL.match(word):
+                repos.append((match.group(1).lower(), _expands([match.group(1)])))
+    command = f"gh {group} {verb}"
+    outside = sorted({owner for owner, expands in repos if not expands and owner not in owners})
+    # --delete-last deletes a comment, and --edit-last is a form the broker
+    # does not take: neither is a post.
+    post = group == "issue" and verb in GH_UPSTREAM_ISSUE
+    post = post and not any(w.startswith(("--delete-last", "--edit-last")) for w in seg.words)
+    if outside and post:
+        yield Finding(
+            "high",
+            f"{command} posts publicly to {', '.join(outside)}, outside your own GitHub owners",
+            "gh-upstream-issue",
+        )
+    elif outside:
+        yield Finding(
+            "high",
+            f"{command} writes to {', '.join(outside)}, outside your own GitHub owners",
+            "gh-upstream-write",
+        )
+    elif (
+        unknown
+        or env_unknown
+        or any(expands for _, expands in repos)
+        or _expands(rest)
+        # Any word the shell splits may become another -R (`-R o/$NAME`,
+        # `-b $BODY`), and gh takes the last.
+        or any(c in word for word in seg.words[1:] for c in SHELL_SPLITS)
+    ):
+        # A selector the shell expands may be a URL, which gh prefers to -R.
+        yield Finding(
+            "high",
+            f"{command} names its command, repository or selector through an expansion, so"
+            " whether it writes to one of your own cannot be told",
+            "gh-repo-unresolved",
+        )
 
 
 def _gh_without_repo(args):
@@ -1872,6 +2344,16 @@ def _rm(seg, ctx):
     if "--no-preserve-root" in args:
         yield Finding("critical", "rm --no-preserve-root")
         return
+    for target in args:
+        path = containers.expand(target, ctx["cwd"], ctx["home"])
+        # The home folder and above are said as such below.
+        if (
+            not target.startswith("-")
+            and not (path == "/" or containers.under(ctx["home"], path))
+            and _settings_target(path, ctx)
+        ):
+            yield Finding("critical", "rm removes the guard's own settings")
+            return
     if not recursive:
         return
     home = ctx["home"]

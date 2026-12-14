@@ -131,7 +131,10 @@ mode. What unattended allows is the development cycle, and only that:
 - removing, stopping or renaming podman containers, images and networks;
   removing a volume stays denied, since its data goes with it;
 - reads and writes of a path the guard cannot resolve, credential and
-  startup paths included when they hide behind a variable.
+  startup paths included when they hide behind a variable;
+- `gh issue create`, `comment` and `edit` on a repository outside your own
+  GitHub owners ([below](#upstream-github-writes)), which hardened and
+  supervised ask about.
 
 These assume an environment around the agent that holds the line the policy
 cannot. Supervised and unattended are meant for one, such as a
@@ -148,8 +151,9 @@ the whole tree, a folder or a glob), `git worktree remove --force`, deleting
 or moving a tag, pushing
 straight to `main`, `find -exec` and `-delete`, a request body sent with
 `curl` or `wget`, privileged containers, a GraphQL query read from a file,
-`gh api` PUT and DELETE, repository settings, secrets and gists, and a
-command line the guard cannot parse. A rule added later starts out denied
+`gh api` PUT and DELETE, repository settings, secrets and gists, any other
+`gh` write to a repository outside your own GitHub owners (a pull request, a
+release, a label), and a command line the guard cannot parse. A rule added later starts out denied
 there too, so nothing new can stall an unattended run on a prompt.
 
 A static rule names its own exception for unattended with `modes`.
@@ -169,6 +173,36 @@ A guard finding does the same through its key, in `MODE_SEVERITY` in
 patterns that start with a wildcard (`Bash(*gh api*-X POST*)`) are left
 out: such a pattern matches any command holding it anywhere, so it can only
 ever ask or deny.
+
+### Upstream GitHub writes
+
+A `gh` command that writes to a repository (`gh issue`, `pr`, `release`,
+`label`, `workflow`, `run`, `repo`, `cache`, `variable`, `secret`, `ruleset`
+or `attestation`, with any verb that is not a read) is checked against your
+own GitHub owners: the organizations and users whose repositories are yours.
+The repository comes from `-R`/`--repo` in any spelling, a repository URL
+argument (`github.com` or an Enterprise host), or for `gh repo` and `gh
+issue transfer` an `OWNER/REPO` argument. When
+it names an owner outside that list, hardened and supervised ask, and
+unattended allows `gh issue create`, `comment` and `edit` and denies the
+rest. Posting an issue upstream is how unattended work reports a bug it
+found; a pull request, a release or a label there is not part of that.
+
+A repository, command or selector the shell expands, or any word it may
+split into another `-R` (`-R $REPO`, `-b $BODY`, `gh issue close $URL`,
+`gh {pr,create}`), cannot be checked, since a selector may be a URL, which
+gh prefers to `-R`, so hardened asks.
+Supervised and unattended allow it: there the gh broker holds
+the owner list and refuses what the guard could not read. `GH_REPO` counts
+as `-R` does, with every value the line assigns it. Without either a
+command goes to the current clone's repository (or the one `gh repo
+set-default` chose, itself a write) and is not checked, and `gh api`
+keeps its own rules.
+
+The owners come from `AGENT_POLICY_GH_OWNERS` (comma separated) and from
+`~/.config/agent-policy/gh-owners`
+([OPERATIONS.md](OPERATIONS.md#your-github-owners)), case ignored. With
+neither, the check is off.
 
 ### Files
 

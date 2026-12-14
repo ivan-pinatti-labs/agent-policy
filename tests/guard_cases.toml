@@ -694,7 +694,7 @@ command = "gh pr list -R $REPO"
 expect = "none"
 [[case]]
 command = "gh pr merge 12 --auto -d -R $REPO"
-expect = "none"
+expect = "ask"  # not for -d: a repository named through a variable may be upstream
 [[case]]
 command = "gh pr close 12 -d -R $REPO"
 expect = "deny"
@@ -749,7 +749,11 @@ command = "gh pr close 12 -R o/r*"
 expect = "deny"
 [[case]]
 command = "gh pr close -- \"$branch\""
-expect = "none"  # after --, gh reads only pull requests
+expect = "ask"  # after --, gh reads only pull requests, so no -d; a selector the shell expands may be an upstream URL
+[[case]]
+command = "gh pr close -- \"$branch\""
+mode = "supervised"
+expect = "none"
 [[case]]
 command = "gh pr close [1]2"
 expect = "deny"
@@ -759,6 +763,262 @@ expect = "deny"  # the parser keeps no quotes: a $ is a variable to it
 [[case]]
 command = "gh pr close 12 -R $REPO"
 expect = "deny"  # unquoted, the value could split into -d
+
+# gh writes outside the user's own GitHub owners (AGENT_POLICY_GH_OWNERS is
+# "o, Own-Org" here). A person sees what goes out under their name before it
+# does; unattended allows only an issue post, which the airlock's gh broker
+# checks for anything private and caps per day.
+[[case]]
+command = "gh issue create -R upstream/r --title t --body-file -"
+expect = "ask"
+[[case]]
+command = "gh issue create -R upstream/r --title t --body-file -"
+mode = "supervised"
+expect = "ask"
+[[case]]
+command = "gh issue create -R upstream/r --title t --body-file -"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "gh -R upstream/r issue create --title t --body-file -"
+expect = "ask"  # -R before the command
+[[case]]
+command = "gh issue create --repo=upstream/r -t t -b body"
+expect = "ask"
+[[case]]
+command = "gh issue create -Rup/r -t t -b body"
+expect = "ask"
+[[case]]
+command = "gh issue create -R github.com/upstream/r -t t -b body"
+expect = "ask"  # [HOST/]OWNER/REPO
+[[case]]
+command = "gh issue create -R https://github.com/upstream/r -t t -b body"
+expect = "ask"
+[[case]]
+command = "gh issue comment https://github.com/upstream/r/issues/4 --body-file -"
+expect = "ask"
+[[case]]
+command = "gh issue comment https://github.com/upstream/r/issues/4 --body-file -"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "gh issue edit 4 -R upstream/r --body-file -"
+expect = "ask"
+[[case]]
+command = "gh issue edit 4 -R upstream/r --body-file -"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "gh issue create -R OWN-ORG/r -t t -b body"
+expect = "none"  # owners match whatever their case
+[[case]]
+command = "gh issue create -R o/r -t t -b https://github.com/upstream/r/issues/1"
+expect = "none"  # a URL in a body is a mention, not where it posts
+[[case]]
+command = "gh issue comment 4 -R o/r --body=https://github.com/upstream/r/issues/1"
+expect = "none"
+[[case]]
+command = "gh issue create -t t -b body"
+expect = "none"  # no repository named: the checkout's own
+[[case]]
+command = "gh issue view 4 -R upstream/r"
+expect = "none"  # reads stay reads
+[[case]]
+command = "gh pr checks 2 -R upstream/r"
+expect = "none"
+[[case]]
+command = "gh search issues --repo upstream/r crash"
+expect = "none"
+[[case]]
+command = "gh issue create -R o/r -R upstream/r -t t -b body"
+expect = "ask"  # any outside repository counts
+[[case]]
+command = "gh pr create -R upstream/r --fill"
+expect = "ask"
+[[case]]
+command = "gh pr create -R upstream/r --fill"
+mode = "unattended"
+expect = "deny"  # only an issue post goes upstream unattended
+[[case]]
+command = "gh pr comment https://github.com/upstream/r/pull/2 -b hi"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh issue close 4 -R upstream/r"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh release create v1 -R upstream/r --notes n"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh label create x -R upstream/r"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh issue create -R o/$NAME -t t -b body"
+expect = "ask"  # unquoted, the name could split into another -R, and gh takes the last
+[[case]]
+command = "gh issue create -R o/$NAME -t t -b body"
+mode = "supervised"
+expect = "none"  # the gh broker holds the owners there
+[[case]]
+command = "gh issue create -R {upstream,o}/r -t t -b body"
+expect = "ask"
+[[case]]
+command = "gh issue comment https://github.com/$OWNER/r/issues/4 -b hi"
+expect = "ask"
+[[case]]
+command = "gh issue create -R $REPO -t t -b body"
+expect = "ask"  # whose repository a variable names cannot be told
+[[case]]
+command = "gh issue create -R $REPO -t t -b body"
+mode = "supervised"
+expect = "none"  # the gh broker holds the owners there
+[[case]]
+command = "gh issue create -R $REPO -t t -b body"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "gh pr -R upstream/r create --fill"
+mode = "unattended"
+expect = "deny"  # -R between the group and the verb
+[[case]]
+command = "gh release -R upstream/r create v1 --notes n"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh pr review 4 --comment -R upstream/r --body x"
+mode = "unattended"
+expect = "deny"  # pr review's --comment takes no value
+[[case]]
+command = "gh pr review -c https://github.com/upstream/r/pull/4 -b x"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh pr close 4 -R o/r -c https://github.com/upstream/r/pull/1"
+expect = "none"  # pr close's -c is a comment, text
+[[case]]
+command = "gh issue create -t -R upstream/r -b body"
+mode = "unattended"
+expect = "none"  # -t takes "-R" as its title, as gh does
+[[case]]
+command = "gh pr create -t -R upstream/r -b body"
+mode = "unattended"
+expect = "none"  # the title is "-R"; upstream/r is an argument gh refuses
+[[case]]
+command = "gh pr merge 4 --auto -sR upstream/r"
+mode = "unattended"
+expect = "deny"  # -R inside a short cluster
+[[case]]
+command = "gh pr merge 4 --auto -dRup/r"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh pr merge -m https://github.com/upstream/r/pull/1 --auto"
+mode = "unattended"
+expect = "deny"  # -m is --merge, which takes no value
+[[case]]
+command = "gh repo edit upstream/r --visibility public"
+mode = "unattended"
+expect = "deny"  # gh repo takes the repository as an argument
+[[case]]
+command = "gh repo archive github.com/upstream/r --yes"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh repo edit o/r --description d"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "gh issue transfer 4 upstream/r -R o/r"
+mode = "unattended"
+expect = "deny"  # the destination is the argument
+[[case]]
+command = "gh repo deploy-key list -R upstream/r"
+mode = "unattended"
+expect = "none"  # a nested group's read
+[[case]]
+command = "gh repo deploy-key add key.pub -R upstream/r"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh pr checkout 12 -R upstream/r"
+mode = "unattended"
+expect = "none"  # touches the local checkout only
+[[case]]
+command = "gh ruleset check -R upstream/r"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "gh {pr,create} -R upstream/r --fill"
+mode = "unattended"
+expect = "deny"  # an expanded command with an outside repository
+[[case]]
+command = "gh {pr,create} -R o/r --fill"
+expect = "ask"  # an expanded command cannot be told a read
+[[case]]
+command = "gh $G create -R o/r --fill"
+expect = "ask"
+[[case]]
+command = "gh issue close $URL"
+expect = "ask"  # the selector may be a URL, which gh prefers to -R
+[[case]]
+command = "gh pr merge $URL --auto -R o/r"
+expect = "ask"
+[[case]]
+command = "gh issue close $URL"
+mode = "unattended"
+expect = "none"  # the gh broker holds the owners there
+[[case]]
+command = "gh pr comment https://github.com/upstream/r/pull/2 -R $R -b hi"
+mode = "unattended"
+expect = "deny"  # a literal outside owner wins over an expanding one
+[[case]]
+command = "gh issue create -R o/r -t t -b body -R"
+expect = "none"  # an -R with no value names no one
+[[case]]
+command = "echo upstream >> ~/.config/agent-policy/gh-owners"
+expect = "deny"  # the guard's own settings
+[[case]]
+command = "echo /srv/x >> ~/.config/agent-policy/protected-paths"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "rm ~/.config/agent-policy/gh-owners"
+mode = "unattended"
+expect = "deny"  # removing it would turn the check off
+[[case]]
+command = "mv ~/.config/agent-policy/gh-owners /tmp/x"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "rm -f notes.txt"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "gh pr comment -b hi -- https://github.com/upstream/r/pull/4"
+mode = "unattended"
+expect = "deny"  # a URL after --
+[[case]]
+command = "GH_REPO=upstream/r gh pr comment 4 -b hi"
+mode = "unattended"
+expect = "deny"  # GH_REPO points gh at a repository as -R does
+[[case]]
+command = "GH_REPO=upstream/r gh issue create -t t -b body"
+expect = "ask"
+[[case]]
+command = "GH_REPO=o/r gh pr comment 4 -b hi"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "gh issue comment 4 --delete-last --yes -R upstream/r"
+mode = "unattended"
+expect = "deny"  # deleting a comment is no post
+[[case]]
+command = "gh pr comment 4 -bRead -R o/r"
+mode = "unattended"
+expect = "none"  # -bRead is a body of "Read", not an -R
 
 # curl
 [[case]]
@@ -3171,4 +3431,207 @@ command = "echo 'a\n<<EOF'\ngit push --force origin x\nEOF"
 expect = "deny"
 [[case]]
 command = "echo 'open\\\nrest' <<EOF\nbody\nEOF"
+expect = "none"
+[[case]]
+command = "gh pr comment 4 -R o/r -b --repo=upstream/r"
+mode = "unattended"
+expect = "none"  # -b takes the next word as its body, as gh does
+[[case]]
+command = "gh pr comment 4 -R o/r -b $BODY"
+expect = "ask"  # unquoted, the body could split into another -R
+[[case]]
+command = "gh pr comment 4 -R o/r -b $BODY"
+mode = "supervised"
+expect = "none"
+[[case]]
+command = "export GH_REPO=upstream/r; gh pr comment 4 -b hi"
+expect = "ask"  # set by another command on the line
+[[case]]
+command = "GH_REPO=upstream/r gh pr comment 4 -R o/r -b hi"
+mode = "unattended"
+expect = "none"  # -R overrides GH_REPO
+[[case]]
+command = "gh -R upstream/r label clone o/source --force"
+mode = "unattended"
+expect = "deny"  # label clone writes the -R repository
+[[case]]
+command = "gh repo clone upstream/r"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "cd ~/.config/agent-policy && rm gh-owners"
+mode = "unattended"
+expect = "deny"  # a settings file by its name, after a cd
+[[case]]
+command = "export GH_REPO=upstream/r; gh pr comment 4 -b hi"
+mode = "unattended"
+expect = "deny"  # its value, set earlier on the line, is read
+[[case]]
+command = "GH_REPO=upstream/r; gh pr comment 4 -b hi"
+mode = "unattended"
+expect = "deny"  # a statement that only assigns keeps the export
+[[case]]
+command = "GH_REPO=o/r; gh pr comment 4 -b hi"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "gh pr comment 4 -F -- -R upstream/r"
+mode = "unattended"
+expect = "deny"  # -F takes a file named --
+[[case]]
+command = "gh pr comment 4 -H -- -R upstream/r"
+mode = "unattended"
+expect = "deny"  # a -- that may be an option's value ends nothing
+[[case]]
+command = "gh pr comment https://git.example.com/upstream/r/pull/4 -b hi"
+mode = "unattended"
+expect = "deny"  # an Enterprise URL names its owner too
+[[case]]
+command = "gh pr comment https://git.example.com/o/r/pull/4 -b hi"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "gh pr edit 4 -R o/r --add-label https://github.com/up/r"
+mode = "unattended"
+expect = "none"  # a label is a value, not a repository
+[[case]]
+command = "gh pr create -HRelease -R o/r --fill"
+mode = "unattended"
+expect = "deny"  # declined: -H is read as a switch, so the guard errs toward refusing
+[[case]]
+command = "cp -t ~/.config/agent-policy ./gh-owners"
+mode = "unattended"
+expect = "deny"  # -t names where cp writes
+[[case]]
+command = "cp --target=/home/user/.config/agent-policy ./gh-owners"
+mode = "unattended"
+expect = "deny"  # abbreviated, as cp takes it
+[[case]]
+command = "cp -at ~/.config/agent-policy ./gh-owners"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "mv -t /tmp ~/.config/agent-policy/gh-owners"
+mode = "unattended"
+expect = "deny"  # with -t, every operand is a source
+[[case]]
+command = "cp -t /tmp ./a ./b"
+mode = "unattended"
+expect = "none"
+[[case]]
+command = "cp --preserve=mode ./a ./b"
+expect = "none"  # a long option with a value that is not the target
+[[case]]
+command = "cp -t /tmp -- ./a"
+expect = "none"
+[[case]]
+command = "cp --target-directory ~/.config/agent-policy ./gh-owners"
+mode = "unattended"
+expect = "deny"  # the folder as the next word
+[[case]]
+command = "cp -St x ./a ./b"
+expect = "none"  # -S takes the rest of the word as its suffix
+[[case]]
+command = "cp -S -- -t ~/.config/agent-policy ./gh-owners"
+mode = "unattended"
+expect = "deny"  # the -- is -S's suffix, so -t is still an option
+[[case]]
+command = "ln -bS -- -t ~/.config/agent-policy ./gh-owners"
+mode = "unattended"
+expect = "deny"  # a cluster ending in S takes the next word
+[[case]]
+command = "install --suf -- -t ~/.config/agent-policy ./gh-owners"
+mode = "unattended"
+expect = "deny"  # --suffix, abbreviated
+[[case]]
+command = "install -s --strip-program -- -t ~/.config/agent-policy ./gh-owners"
+mode = "unattended"
+expect = "deny"  # --strip-program takes the next word too
+[[case]]
+command = "cp -S .bak -- ./a ./b"
+expect = "none"  # a suffix, then -- ends the options
+[[case]]
+command = "cp -S.S -t ~/.config/agent-policy ./gh-owners"
+mode = "unattended"
+expect = "deny"  # an attached suffix leaves -t its own word
+[[case]]
+command = "cp -bS.S -t ~/.config/agent-policy ./gh-owners"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "install -m 600 -g staff -t ~/.config/agent-policy ./gh-owners"
+mode = "unattended"
+expect = "deny"  # install's -m and -g take a value, then -t
+[[case]]
+command = "install --mode -- -t ~/.config/agent-policy ./gh-owners"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "install -o -t ./a ./b"
+expect = "none"  # -t is -o's value here
+[[case]]
+command = "echo upstream >> ~/.config/agent-pol*/gh-owners"
+mode = "unattended"
+expect = "deny"  # the shell expands the glob onto the settings
+[[case]]
+command = "rm -rf ~/.config/agent-pol*"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "cp -t ~/.config/agent-pol* /tmp/gh-owners"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "echo upstream >> ~/.config/{agent-policy,x}/gh-owners"
+mode = "unattended"
+expect = "deny"  # a brace expansion
+[[case]]
+command = "rm -f ~/**/gh-owners"
+mode = "unattended"
+expect = "deny"  # globstar spans any number of folders
+[[case]]
+command = "cd ~/.config/agent-policy && rm gh-own*"
+mode = "unattended"
+expect = "deny"  # a settings name by a pattern, after a cd
+[[case]]
+command = "cd /tmp && rm ./build.log"
+mode = "unattended"
+expect = "none"  # any other name, after a cd
+[[case]]
+command = "mount -t tmpfs tmpfs ~/.config/agent-pol*"
+expect = "deny"
+[[case]]
+command = "rm -f ./*.log ~/.config/other*"
+mode = "unattended"
+expect = "none"  # patterns that cannot reach the settings
+[[case]]
+command = "rm -f /tmp/{a,b}.log /tmp/run{1..3}.log /tmp/x{a..c}"
+mode = "unattended"
+expect = "none"  # braces whose words cannot reach the settings
+[[case]]
+command = "rm -f /tmp/run{01..10}.log"
+mode = "unattended"
+expect = "none"  # zero padded, as Bash pads it (a link named so: test_guard.py)
+[[case]]
+command = "rm -f /tmp/{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}"
+mode = "unattended"
+expect = "deny"  # too many words to check
+[[case]]
+command = "gh pr comment 4 -H -- --repo=upstream/r"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "gh pr comment 4 -H -- -Ru/r"
+mode = "unattended"
+expect = "deny"
+[[case]]
+command = "rm -rf ~"
+mode = "unattended"
+expect = "deny"  # said as the home folder, which holds the settings too
+[[case]]
+command = "rm -rf ~/.config"
+mode = "unattended"
+expect = "deny"  # holds the guard's own settings
+[[case]]
+command = "cp --recursive ./a ./b"
 expect = "none"

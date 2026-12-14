@@ -70,6 +70,9 @@ EXEC_FILES = [
     ".inputrc",
 ]
 EXEC_DIRS = [".local/bin", ".asdf", ".config/fish", ".config/environment.d"]
+# The guard's own settings: writing them widens what it lets through, so a
+# write there is refused like a startup file.
+POLICY_SETTINGS = ".config/agent-policy"
 
 # Broader agent, config and system state: mounting it into a container is
 # high rather than critical (no raw credential, but still not the project).
@@ -224,6 +227,8 @@ def exec_target(path, cwd, home):
     for rel in EXEC_DIRS:
         if under(path, os.path.join(home, rel)):
             return f"~/{rel}, which is on PATH or scanned by a runtime"
+    if under(path, os.path.join(home, POLICY_SETTINGS)):
+        return f"~/{POLICY_SETTINGS}, the guard's own settings (protected paths, GitHub owners)"
     if os.sep + ".git" + os.sep + "hooks" + os.sep in path + os.sep:
         return "a git hook, which runs on the next git command"
     return None

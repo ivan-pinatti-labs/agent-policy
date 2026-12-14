@@ -18,6 +18,7 @@ from agent_policy.checks import approve, evaluate
 ENV = {
     "HOME": "/home/user",
     "AGENT_POLICY_PROTECTED": "/home/user/live",
+    "AGENT_POLICY_GH_OWNERS": "o, Own-Org",
     "XDG_CONFIG_HOME": "/nonexistent",
 }
 CONTAINERS = {
@@ -393,6 +394,119 @@ class NamedFiles(unittest.TestCase):
 
         with mock.patch.object(containers.subprocess, "run", side_effect=OSError("no git")):
             self.assertEqual("ask", self.decide("git restore a.txt"))
+
+
+class GhOwners(unittest.TestCase):
+    """Where the guard learns the user's own GitHub owners, and what it does
+    without them. The cases in guard_cases.toml run with
+    AGENT_POLICY_GH_OWNERS set."""
+
+    UPSTREAM = "gh issue create -R upstream/r --title t --body-file -"
+
+    def setUp(self):
+        import tempfile
+
+        self.config = Path(tempfile.mkdtemp())
+        self.env = {"HOME": "/home/user", "XDG_CONFIG_HOME": str(self.config)}
+
+    def tearDown(self):
+        import shutil
+
+        shutil.rmtree(self.config)
+
+    def decide(self, command, env, mode="hardened"):
+        finding = evaluate(command, "/work/project", env=env, inspector=fake_inspect, mode=mode)
+        return finding.decision if finding else "none"
+
+    def test_no_owners_turns_the_check_off(self):
+        self.assertEqual("none", self.decide(self.UPSTREAM, self.env))
+        self.assertEqual("none", self.decide("gh pr create -R upstream/r --fill", self.env))
+
+    def test_owners_from_the_config_file(self):
+        folder = self.config / "agent-policy"
+        folder.mkdir()
+        (folder / "gh-owners").write_text("# mine\n  # indented\n Own-Org  # main org\n\n")
+        self.assertEqual("ask", self.decide(self.UPSTREAM, self.env))
+        self.assertEqual("none", self.decide("gh issue create -R own-org/r -t t", self.env))
+
+    def test_owners_from_the_environment_add_to_the_file(self):
+        folder = self.config / "agent-policy"
+        folder.mkdir()
+        (folder / "gh-owners").write_text("own-org\n")
+        env = dict(self.env, AGENT_POLICY_GH_OWNERS="upstream")
+        self.assertEqual("none", self.decide(self.UPSTREAM, env))
+        self.assertEqual("none", self.decide("gh issue create -R own-org/r -t t", env))
+        self.assertEqual("ask", self.decide("gh issue create -R third/r -t t", env))
+
+    def test_a_file_that_is_not_utf8_keeps_the_check_on(self):
+        folder = self.config / "agent-policy"
+        folder.mkdir()
+        (folder / "gh-owners").write_text("own-org\n", encoding="utf-16")
+        self.assertEqual("none", self.decide("git status", self.env))
+        self.assertEqual("ask", self.decide("gh pr create -R own-org/r --fill", self.env))
+
+    def test_settings_linked_elsewhere_are_protected_where_the_link_leads(self):
+        dots = self.config / "dots"
+        dots.mkdir()
+        (self.config / "agent-policy").symlink_to(dots)
+        for owners in (self.config / "agent-policy" / "gh-owners", dots / "gh-owners"):
+            with self.subTest(owners=owners):
+                self.assertEqual("deny", self.decide(f"echo upstream >> {owners}", self.env))
+
+    def test_a_settings_file_linked_elsewhere_is_protected_where_the_link_leads(self):
+        dots = self.config / "dots"
+        dots.mkdir()
+        (dots / "gh-owners").write_text("o\n")
+        folder = self.config / "agent-policy"
+        folder.mkdir()
+        (folder / "gh-owners").symlink_to(dots / "gh-owners")
+        link = folder / "gh-owners"
+        for command in (f"echo upstream >> {link}", f"rm {link}", f"cp /tmp/x {dots}/gh-owners"):
+            with self.subTest(command=command):
+                self.assertEqual("deny", self.decide(command, self.env))
+
+    def test_the_settings_where_the_environment_moves_them_are_protected(self):
+        owners = self.config / "agent-policy" / "gh-owners"
+        for command in (
+            f"echo upstream >> {owners}",
+            f"rm {owners}",
+            f"mv {owners} /tmp/x",
+            f"mount --bind /tmp/x {owners.parent}",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual("deny", self.decide(command, self.env))
+
+    def test_a_pattern_through_a_link_to_the_settings_is_refused(self):
+        """The shell expands a glob or a brace onto the link, which the
+        settings folder's own spelling would not match."""
+        folder = self.config / "agent-policy"
+        folder.mkdir()
+        (folder / "gh-owners").write_text("o\n")
+        (self.config / "shared").symlink_to(folder)
+        (self.config / "deep").mkdir()
+        (self.config / "deep" / "l1").symlink_to(folder)
+        (self.config / "deep" / "x01").symlink_to(folder)
+        for command in (
+            f"echo upstream >> {self.config}/sh*/gh-owners",
+            f"echo upstream >> {self.config}/shared/{{gh-owners,x}}",
+            f"rm {self.config}/shared/gh-owner{{r..s}}",
+            f"rm {self.config}/deep/l1/x{{0..2}}",
+            # Bash pads every word to a zero padded end: x01, not x1.
+            f"echo upstream >> {self.config}/deep/x{{01..01}}/gh-owners",
+            f"echo upstream >> {self.config}/deep/x{{1..01}}/gh-owners",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual("deny", self.decide(command, self.env))
+        self.assertEqual("none", self.decide(f"rm {self.config}/deep/l*/x", self.env))
+        self.assertEqual("none", self.decide(f"rm {self.config}/deep/{{a,b}}", self.env))
+
+    def test_an_owners_file_that_cannot_be_read_keeps_the_check_on(self):
+        # A folder in its place stands for any read error (`chmod 000` too,
+        # which a test running as root would read through).
+        (self.config / "agent-policy" / "gh-owners").mkdir(parents=True)
+        self.assertEqual("none", self.decide("git status", self.env))
+        self.assertEqual("ask", self.decide(self.UPSTREAM, self.env))
+        self.assertEqual("ask", self.decide("gh pr create -R own-org/r --fill", self.env))
 
 
 class HookProtocol(unittest.TestCase):

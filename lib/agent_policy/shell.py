@@ -507,7 +507,10 @@ def segments(command, cwd=None, _depth=0, _known=None, partial=False):
             continue
         plain, redirects = _split_redirects(tokens)
         words, env, wrapped, joined = _unwrap(plain)
-        if not (words or redirects):
+        # A statement that only assigns (`GH_REPO=x;`) is kept, with no
+        # words: an exported variable keeps its export, so later commands
+        # on the line inherit the new value.
+        if not (words or redirects or env):
             expanded = []
         elif variables:
             expanded = variables.expand(i, words, env, redirects)
