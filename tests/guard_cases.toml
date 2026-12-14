@@ -3609,6 +3609,10 @@ command = "rm -f /tmp/{a,b}.log /tmp/run{1..3}.log /tmp/x{a..c}"
 mode = "unattended"
 expect = "none"  # braces whose words cannot reach the settings
 [[case]]
+command = "rm -f /tmp/run{01..10}.log"
+mode = "unattended"
+expect = "none"  # zero padded, as Bash pads it (a link named so: test_guard.py)
+[[case]]
 command = "rm -f /tmp/{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}"
 mode = "unattended"
 expect = "deny"  # too many words to check

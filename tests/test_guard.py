@@ -485,11 +485,15 @@ class GhOwners(unittest.TestCase):
         (self.config / "shared").symlink_to(folder)
         (self.config / "deep").mkdir()
         (self.config / "deep" / "l1").symlink_to(folder)
+        (self.config / "deep" / "x01").symlink_to(folder)
         for command in (
             f"echo upstream >> {self.config}/sh*/gh-owners",
             f"echo upstream >> {self.config}/shared/{{gh-owners,x}}",
             f"rm {self.config}/shared/gh-owner{{r..s}}",
             f"rm {self.config}/deep/l1/x{{0..2}}",
+            # Bash pads every word to a zero padded end: x01, not x1.
+            f"echo upstream >> {self.config}/deep/x{{01..01}}/gh-owners",
+            f"echo upstream >> {self.config}/deep/x{{1..01}}/gh-owners",
         ):
             with self.subTest(command=command):
                 self.assertEqual("deny", self.decide(command, self.env))

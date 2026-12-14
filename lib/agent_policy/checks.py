@@ -1896,7 +1896,13 @@ def _brace_words(pattern):
             items = match[1].split(",")
         elif seq[1].lstrip("-").isdigit() and seq[2].lstrip("-").isdigit():
             low, high = sorted((int(seq[1]), int(seq[2])))
-            items = [str(n) for n in range(low, min(high, low + BRACE_LIMIT) + 1)]
+            # An end with a leading zero (`01`, `-01`) pads every word to the
+            # wider end, as Bash does: `{01..10}` is 01 to 10.
+            padded = any(
+                e.lstrip("-").startswith("0") and len(e.lstrip("-")) > 1 for e in seq.groups()[:2]
+            )
+            width = max(len(seq[1]), len(seq[2])) if padded else 0
+            items = [str(n).zfill(width) for n in range(low, min(high, low + BRACE_LIMIT) + 1)]
         else:
             low, high = sorted((ord(seq[1][0]), ord(seq[2][0])))
             items = [chr(n) for n in range(low, high + 1)]
